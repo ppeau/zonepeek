@@ -14,6 +14,12 @@ Zonepeek replaces [handpeek](https://github.com/ppeau/handpeek) (holes around th
 
 PCVR only (SteamVR streaming from your PC), Steam Frame only.
 
+> [!CAUTION]
+> **Known Steam Frame bug (SteamOS 0.5.11, not Zonepeek): the right hand is tracked less well than the left.**
+> SteamOS gives a copy of the upper *left* tracking camera's picture where the upper *right* camera's should be,
+> so your right hand is seen by 2 cameras instead of 3. It happens with every app that uses the Frame's cameras,
+> and a factory reset doesn't fix it. Zones that open only while a hand is in them react later to the right hand until Valve fixes it. Details: [Known issue](https://github.com/ppeau/handpeek#known-issue-the-right-hand-is-tracked-less-well-steamos-0511).
+
 ## Development
 
 - `engine/` is peekengine, a git submodule: clone with `git clone --recurse-submodules`, or run
