@@ -1,0 +1,3 @@
+zonepeek is built on peekengine (engine/, https://github.com/ppeau/peekengine), which includes code and models
+adapted from other projects: see engine/NOTICE (shipped as share/doc/zonepeek/NOTICE.engine). Among them, the hand
+tracking models from Meta's UmeTrack are licensed CC BY-NC 4.0: non-commercial use only.
