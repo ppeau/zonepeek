@@ -18,7 +18,7 @@ PCVR only (SteamVR streaming from your PC), Steam Frame only.
 > **Known Steam Frame bug (SteamOS 0.5.11, not Zonepeek): the right hand is tracked less well than the left.**
 > SteamOS gives a copy of the upper *left* tracking camera's picture where the upper *right* camera's should be,
 > so your right hand is seen by 2 cameras instead of 3. It happens with every app that uses the Frame's cameras,
-> and a factory reset doesn't fix it. Zones that open only while a hand is in them react later to the right hand until Valve fixes it. Details: [Known issue](https://github.com/ppeau/handpeek#known-issue-the-right-hand-is-tracked-less-well-steamos-0511).
+> and a factory reset doesn't fix it. Zones that open only while a hand is in them react later to the right hand until Valve fixes it. Reported to Valve: [SteamOS #3227](https://github.com/ValveSoftware/SteamOS/issues/3227). Details: [Known issue](https://github.com/ppeau/handpeek#known-issue-the-right-hand-is-tracked-less-well-steamos-0511).
 
 ## Development
 
