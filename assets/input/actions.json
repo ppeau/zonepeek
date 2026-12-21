@@ -1,0 +1,47 @@
+{
+  "default_bindings": [
+    {
+      "controller_type": "frame_controller",
+      "binding_url": "bindings_frame_controller.json"
+    }
+  ],
+  "actions": [
+    {
+      "name": "/actions/zones/in/click",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/zones/in/toggle",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/zones/in/undo",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/zones/in/shape",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/zones/in/tip",
+      "type": "pose"
+    }
+  ],
+  "action_sets": [
+    {
+      "name": "/actions/zones",
+      "usage": "leftright"
+    }
+  ],
+  "localization": [
+    {
+      "language_tag": "en_US",
+      "/actions/zones": "Zone editing",
+      "/actions/zones/in/click": "Place a point",
+      "/actions/zones/in/toggle": "Passthrough / game",
+      "/actions/zones/in/undo": "Undo",
+      "/actions/zones/in/tip": "Pointer",
+      "/actions/zones/in/shape": "Rectangle / circle, or how a zone opens"
+    }
+  ]
+}

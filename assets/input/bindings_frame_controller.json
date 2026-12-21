@@ -1,0 +1,73 @@
+{
+  "controller_type": "frame_controller",
+  "bindings": {
+    "/actions/zones": {
+      "sources": [
+        {
+          "path": "/user/hand/right/input/trigger",
+          "mode": "button",
+          "inputs": {
+            "click": {
+              "output": "/actions/zones/in/click"
+            }
+          }
+        },
+        {
+          "path": "/user/hand/left/input/trigger",
+          "mode": "button",
+          "inputs": {
+            "click": {
+              "output": "/actions/zones/in/click"
+            }
+          }
+        },
+        {
+          "path": "/user/hand/right/input/a",
+          "mode": "button",
+          "inputs": {
+            "click": {
+              "output": "/actions/zones/in/toggle"
+            }
+          }
+        },
+        {
+          "path": "/user/hand/right/input/b",
+          "mode": "button",
+          "inputs": {
+            "click": {
+              "output": "/actions/zones/in/undo"
+            }
+          }
+        },
+        {
+          "path": "/user/hand/left/input/grip",
+          "mode": "button",
+          "inputs": {
+            "click": {
+              "output": "/actions/zones/in/shape"
+            }
+          }
+        },
+        {
+          "path": "/user/hand/right/input/grip",
+          "mode": "button",
+          "inputs": {
+            "click": {
+              "output": "/actions/zones/in/shape"
+            }
+          }
+        }
+      ],
+      "poses": [
+        {
+          "path": "/user/hand/right/pose/tip",
+          "output": "/actions/zones/in/tip"
+        },
+        {
+          "path": "/user/hand/left/pose/tip",
+          "output": "/actions/zones/in/tip"
+        }
+      ]
+    }
+  }
+}
