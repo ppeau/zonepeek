@@ -1,6 +1,6 @@
 // "Hand inside": a zone opens while a hand or a controller is in it. The hands come from peekengine's shared hand
 // tracker (tracker/hands_shm.h: started here while a "Hand inside" zone can open, stopped by itself when no app wants
-// it); the controllers from SteamVR (the tip of each, where the editor's violet ball is).
+// it; in a calibrated room, only the finds calib/hand_judge.h takes for a hand); the controllers from SteamVR (the tip of each, where the editor's violet ball is).
 //
 // In the zone: inside its outline, from 20 cm in front of it (your side) to 5 cm behind. It opens once something has
 // been in for "Show after", and stays open "Hold when lost" after the last time something was in.
@@ -16,6 +16,7 @@
 
 #include <openvr.h>
 
+#include "calib/hand_judge.h"
 #include "tracker/hands_shm.h"
 #include "zones/zones.h"
 
@@ -64,8 +65,9 @@ public:
     }
 
     // Once per loop while not editing. want: a "Hand inside" zone can open now. Returns which zones open.
+    // judge: the room is calibrated: only the hands it is sure of count (null: every find of the tracker does).
     std::vector<bool> update(const std::vector<Zone>& zones, const std::vector<bool>& can_open, bool want, int show_after_ms,
-                             int hold_ms, int64_t now) {
+                             int hold_ms, int64_t now, const peek::HandJudge* judge = nullptr) {
         std::vector<bool> open(zones.size(), false);
         last_in_.resize(zones.size(), 0), in_since_.resize(zones.size(), 0);
         if (!want) {
@@ -92,11 +94,11 @@ public:
         peek::SharedHand h[2];
         bool hands = false;
         if (reader_.read(h))
-            for (const auto& hd : h)
-                if (hd.tracked) {
-                    hands = true;
-                    for (const auto& q : hd.p) pts.push_back({q[0], q[1], q[2]});
-                }
+            for (int k = 0; k < 2; ++k) {
+                if (!h[k].tracked || (judge && !(judge->hands[k].confirmed && now - judge->hands[k].seen_ns < 200000000))) continue;
+                hands = true;
+                for (const auto& q : h[k].p) pts.push_back({q[0], q[1], q[2]});
+            }
         bool ctrl = false;
         vr::TrackedDevicePose_t p[vr::k_unMaxTrackedDeviceCount];
         vr::VRSystem()->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseRawAndUncalibrated, 0, p, vr::k_unMaxTrackedDeviceCount);

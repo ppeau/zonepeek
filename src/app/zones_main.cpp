@@ -5,6 +5,8 @@
 // as a glowing violet outline in the room; A switches between passthrough and the game, B undoes.
 #include <dirent.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <sys/socket.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -29,7 +31,11 @@
 
 #include "app/editor.h"
 #include "app/hand_inside.h"
+#include "calib/calib_ui.h"
+#include "output/packet.h"
+#include "tracker/hands_client.h"
 #include "app/room_keeper.h"
+#include "core/blending.h"
 #include "app/settings.h"
 #include "app/vrboot_link.h"
 #include "app/zones_panel.h"
@@ -79,23 +85,6 @@ std::string exe_dir_path() {
 }
 
 // The pid of a process with this exact name (like pgrep -x), or 0.
-int find_process(const char* name) {
-    DIR* d = opendir("/proc");
-    if (!d) return 0;
-    int found = 0;
-    while (dirent* e = readdir(d)) {
-        if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
-        char path[64], comm[64] = {};
-        snprintf(path, sizeof path, "/proc/%s/comm", e->d_name);
-        if (FILE* f = fopen(path, "r")) {
-            if (fgets(comm, sizeof comm, f)) comm[strcspn(comm, "\n")] = 0;
-            fclose(f);
-        }
-        if (!strcmp(comm, name)) { found = atoi(e->d_name); break; }
-    }
-    closedir(d);
-    return found;
-}
 
 // ---- the SteamVR app (menu entry), as Handpeek ----
 constexpr const char* kAppKey = "zonepeek.holes";
@@ -129,37 +118,15 @@ bool register_app() {
 }
 
 // ---- passthrough while editing ----
-// SteamVR's camera/forceSceneAlphaBlending shows the room wherever the picture's alpha is below 1. Zonepeek turns it
-// on only while the editor is open, and off when it closes, unless something else had it on. If Handpeek is running
-// when the editor closes, the setting is left on and handed to Handpeek (its own mark file), which turns it off when
-// it quits.
-std::string alpha_mark() { return home() + "/.config/zonepeek/alpha-blending-on"; }
+// SteamVR shows the room through the holes only with camera/forceSceneAlphaBlending on: shared with Handpeek
+// (peekengine's core/blending.h).
 void alpha_blending_on() {
-    vr::EVRSettingsError se = vr::VRSettingsError_None;
-    const bool on = vr::VRSettings()->GetBool("camera", "forceSceneAlphaBlending", &se);
-    if (on && se == vr::VRSettingsError_None) return;
-    mkdir(config_dir().c_str(), 0755);
-    if (FILE* f = fopen(alpha_mark().c_str(), "w")) fclose(f);
-    vr::VRSettings()->SetBool("camera", "forceSceneAlphaBlending", true, &se);
-    log("turned on camera/forceSceneAlphaBlending (%d)", se);
+    if (peek::blending_on("zonepeek")) log("turned on camera/forceSceneAlphaBlending");
 }
 void alpha_blending_off() {
-    if (access(alpha_mark().c_str(), F_OK) != 0) return;
-    if (find_process("handpeek-holes")) {
-        mkdir((home() + "/.config/handpeek").c_str(), 0755);
-        if (FILE* f = fopen((home() + "/.config/handpeek/alpha-blending-on").c_str(), "w")) fclose(f);
-        unlink(alpha_mark().c_str());
-        log("camera/forceSceneAlphaBlending left on for Handpeek");
-        return;
-    }
-    vr::EVRSettingsError se = vr::VRSettingsError_None;
-    vr::VRSettings()->SetBool("camera", "forceSceneAlphaBlending", false, &se);
-    if (se == vr::VRSettingsError_None) unlink(alpha_mark().c_str());
-    log("turned off camera/forceSceneAlphaBlending (%d)", se);
+    if (peek::blending_off("zonepeek")) log("turned off camera/forceSceneAlphaBlending");
 }
 
-// The whole view in passthrough goes through Handpeek's compositor layer (already loaded by SteamVR when Handpeek
-// is installed): one hole bigger than the picture. Only while Handpeek itself is closed (it writes there too).
 // ---- the zones in the game ----
 // The shared compositor layer (peekengine's, loaded by SteamVR) cuts the zones in the PC stream. Zonepeek gives it, for
 // each eye, each open zone's shape as that eye sees it now: a thread works it out from the head pose predicted for
@@ -291,43 +258,6 @@ private:
     std::mutex m_;
     Input in_;
     peek::ZonesShm* shm_ = nullptr;
-};
-
-class FullPassthrough {
-public:
-    static bool layer_there() {
-        return access((home() + "/.local/share/vulkan/implicit_layer.d/handpeek_holes.json").c_str(), F_OK) == 0;
-    }
-    bool write(bool on) {
-        if (!shm_) {
-            if (!on) return true;
-            const std::string path = run_dir() + "/handpeek-holes";
-            const int fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-            if (fd < 0) return false;
-            if (ftruncate(fd, sizeof(peek::HolesShm)) != 0) { close(fd); return false; }
-            void* p = mmap(nullptr, sizeof(peek::HolesShm), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-            close(fd);
-            if (p == MAP_FAILED) return false;
-            shm_ = static_cast<peek::HolesShm*>(p);
-            shm_->magic = peek::kHolesMagic;
-        }
-        peek::HolesPush out;
-        peek::holes_off(out);
-        if (on) {
-            for (auto& e : out.hand) e[0] = 0.5f, e[1] = 0.5f, e[2] = 0.2f, e[3] = 0.2f;  // radius 5 pictures
-            out.params[0] = 0.97f, out.params[1] = 1.0f;
-        }
-        __atomic_store_n(&shm_->seq, shm_->seq + 1, __ATOMIC_RELEASE);
-        __atomic_thread_fence(__ATOMIC_RELEASE);
-        shm_->push = out;
-        shm_->written_ns = on ? mono_ns() : 0;
-        __atomic_store_n(&shm_->seq, shm_->seq + 1, __ATOMIC_RELEASE);
-        if (!on) munmap(shm_, sizeof(peek::HolesShm)), shm_ = nullptr;
-        return true;
-    }
-
-private:
-    peek::HolesShm* shm_ = nullptr;
 };
 
 // ---- Room View: the whole view in passthrough, exactly as the eye in SteamVR's menu ----
@@ -560,8 +490,14 @@ int main(int argc, char** argv) {
     // Where the zones are now: they are saved in the space of the room's fingerprint; in memory they are moved to
     // SteamVR's raw space, by what the room keeper finds with the cameras (map_now: raw space -> fingerprint).
     RoomKeeper room;
-    room.zones_exist(!store.zones.empty());
-    room.start(config_dir() + "/room.map", [](const std::string& s) { log("%s", s.c_str()); });
+    room.needed(!store.zones.empty());
+    room.start("zonepeek", config_dir() + "/room.map", [](const std::string& s) { log("%s", s.c_str()); });
+    // The room calibration, shared with Handpeek (peekengine): in the editor, in a room that has none; and what it knows
+    // decides which finds of the tracker are hands for "Hand inside".
+    peek::HandJudge judge;
+    peek::RoomCalibration calib("zonepeek", room, judge, [](const std::string& s) { log("%s", s.c_str()); });
+    peek::HandsClient tracker;       // the tracker's packets, while one of the two needs them
+    bool tracker_on = false;
     unsigned long long universe = 0, room_now = 0;
     peek::Rigid map_now;  // what store's zones of room_now are moved by
     RoomKeeper::Status room_st;
@@ -699,23 +635,21 @@ int main(int argc, char** argv) {
     std::array<Outline, Store::kMaxZones + 1> outlines;
     vr::VROverlayHandle_t ball_ov[2] = {vr::k_ulOverlayHandleInvalid, vr::k_ulOverlayHandleInvalid};
     vr::VROverlayHandle_t label_ov = vr::k_ulOverlayHandleInvalid, legend_ov = vr::k_ulOverlayHandleInvalid,
-                          banner_ov = vr::k_ulOverlayHandleInvalid, card_ov = vr::k_ulOverlayHandleInvalid;
-    peek::VkTextures::Target ball_tex[2], label_tex, legend_tex, banner_tex, card_tex;
-    if (have_vk) vk.own(ball_tex[0]), vk.own(ball_tex[1]), vk.own(label_tex), vk.own(legend_tex), vk.own(banner_tex), vk.own(card_tex);
+                          banner_ov = vr::k_ulOverlayHandleInvalid;
+    peek::VkTextures::Target ball_tex[2], label_tex, legend_tex, banner_tex;
+    if (have_vk) vk.own(ball_tex[0]), vk.own(ball_tex[1]), vk.own(label_tex), vk.own(legend_tex), vk.own(banner_tex);
     Canvas ball_pic(Bits::kBall, Bits::kBall), label_pic(Bits::kLabelW, Bits::kLabelH),
-        legend_pic(Bits::kLegendW, Bits::kLegendH), banner_pic(Bits::kBannerW, Bits::kBannerH),
-        card_pic(Bits::kCardW, Bits::kCardH);
-    // The room step: before anything is drawn, a big card in the middle of the view until the room is learned (or
-    // recognised). Skipped only on purpose (B held); the panel then says so until it is done.
-    bool step = false, step_skipped = false, step_only = false, step_learned = false;
-    int64_t step_done_ns = 0, step_moved_ns = 0;
-    float step_progress = -1;
-    int64_t card_ns = 0;
-    std::string shown_card = "-";
+        legend_pic(Bits::kLegendW, Bits::kLegendH), banner_pic(Bits::kBannerW, Bits::kBannerH);
+    // The room step: before anything is drawn, the room is recognised, or calibrated when it never was (calibration_due),
+    // unless the user abandons it: it is then learned while the zones are drawn. step_only: nothing is drawn after it.
+    bool step = false, step_only = false, calibration_due = false;
+    int64_t step_done_ns = 0;
+    peek::CalibOverlay guide(vk, "zonepeek.editor.card", "Zonepeek: your room");
+    peek::CalibButtons calib_buttons;
+    peek::HandView hand_view("zonepeek", exe_dir_path());
     std::string shown_label = "-", shown_legend = "-", shown_banner = "-";
     float shown_ring = -1;
     bool zones_dirty = true;
-    FullPassthrough full;  // (no longer used for the editor: Room View instead)
     ZoneCutter cutter;
     cutter.start();
     HandInside hand_inside;
@@ -805,10 +739,7 @@ int main(int argc, char** argv) {
         at.m[0][0] = at.m[1][1] = at.m[2][2] = 1;
         at.m[1][3] = 0.36f, at.m[2][3] = -1.2f;
         ov->SetOverlayTransformTrackedDeviceRelative(banner_ov, vr::k_unTrackedDeviceIndex_Hmd, &at);
-        card_ov = overlay("zonepeek.editor.card", "Zonepeek: your room", 1.1f, 140);
-        at.m[1][3] = -0.02f;  // in the middle
-        ov->SetOverlayTransformTrackedDeviceRelative(card_ov, vr::k_unTrackedDeviceIndex_Hmd, &at);
-        shown_label = shown_legend = shown_banner = shown_card = "-", shown_ring = -1;
+        shown_label = shown_legend = shown_banner = "-", shown_ring = -1;
     };
     auto drop_overlays = [&]() {
         auto drop = [&](vr::VROverlayHandle_t& h) {
@@ -816,36 +747,39 @@ int main(int argc, char** argv) {
         };
         if (!set.ghost_zones) drop_zone_ovs();
         zones_dirty = true;
-        drop(ball_ov[0]), drop(ball_ov[1]), drop(label_ov), drop(legend_ov), drop(banner_ov), drop(card_ov);
+        drop(ball_ov[0]), drop(ball_ov[1]), drop(label_ov), drop(legend_ov), drop(banner_ov), guide.drop();
     };
     auto show_editor = [&](bool on) {  // hidden while the menu is open
         for (auto h : {ball_ov[0], ball_ov[1], label_ov, legend_ov, banner_ov})
             if (h != vr::k_ulOverlayHandleInvalid) on && !step ? ov->ShowOverlay(h) : ov->HideOverlay(h);
-        if (card_ov != vr::k_ulOverlayHandleInvalid) on && step ? ov->ShowOverlay(card_ov) : ov->HideOverlay(card_ov);
     };
     auto say = [&](const std::string& s) { note = s, note_until = mono_ns() + 4000000000LL; };
     auto resize_panel = [&]() {
         panel_h = ZonesPanel::height(static_cast<int>(store.zones.size()));
         if (panel_ov != vr::k_ulOverlayHandleInvalid) panel_size();
     };
-    auto learn_new_room = [&]() {
-        room.learn(true);
+    auto zones_to_room = [&]() {  // the zones from before the fingerprints that are here go with the room just learned
         check_room();
         for (Zone& z : store.zones)
             if (!z.room && z.universe && z.universe == universe) z.room = room_now, z.here = true;
         zones_dirty = panel_dirty = true;
     };
-    auto start_editing = [&](int zone_to_redraw) {
+    auto learn_new_room = [&]() { room.learn(true), zones_to_room(); };
+    // The room, learned (further) while the zones are drawn: found, or from nothing if it isn't known.
+    auto learn_room = [&]() {
+        if (room_st.state == RoomKeeper::State::NoMap || room_st.state == RoomKeeper::State::NotFound) learn_new_room();
+        else room.learn(false);
+    };
+    // only: "Calibrate" or "Learn room" on the panel, nothing is drawn.
+    auto start_editing = [&](int zone_to_redraw, bool only = false) {
         editing = true, drawn = false, passthrough = true, redraw = zone_to_redraw;
-        step = true, step_skipped = step_only = step_learned = false, step_done_ns = 0, step_progress = -1;
+        step = calibration_due = true, step_only = only, step_done_ns = 0;
         shape = redraw >= 0 ? store.zones[redraw].shape : Shape::Rect;
         draft.clear(), draft_hand = drag_zone = drag_corner = hover_zone = -1, b_down_ns = 0;
-        // The room is learned while the zones are drawn. Zones that are here now (from before the fingerprints too)
-        // go with it; with the room not found, it is learned from nothing and its old zones stay to be drawn again.
+        // With the room not found, it is learned from nothing and its old zones stay to be drawn again.
         backup = store;
+        room.needed(true), room.search();  // (a room Handpeek knows too)
         check_room();
-        if (room_st.state == RoomKeeper::State::NoMap || room_st.state == RoomKeeper::State::NotFound) learn_new_room();
-        else room.learn(false);  // known, or still being looked for (nothing can be drawn until it is found or not)
         room_view_before = room_view.shown, construct_before = construct_get(), room_want = true;
         mkdir(config_dir().c_str(), 0755);
         write_text(construct_mark, construct_before ? "1\n" : "0\n");
@@ -856,6 +790,7 @@ int main(int argc, char** argv) {
     };
     auto stop_editing = [&](bool keep) {
         editing = false;
+        calib.cancel("the editor closes");
         room_view.set(room_view_before);  // over the game: as before
         construct_restore(construct_before);   // around the empty scene: as before
         drop_overlays();
@@ -899,7 +834,7 @@ int main(int argc, char** argv) {
             icon_again_ns = 0;
             if (shown_dot != Dot::None) show_icon(shown_dot);
         }
-        room.zones_exist(!store.zones.empty() || (editing && !backup.zones.empty()));
+        room.needed(!store.zones.empty() || editing);
         if (check_room()) zones_dirty = true, panel_dirty = true, last_status = 0;
         vr::VREvent_t ev;
         while (vr::VRSystem()->PollNextEvent(&ev, sizeof ev))
@@ -946,7 +881,11 @@ int main(int argc, char** argv) {
                     break;
                 case Action::LearnRoom:
                     save_set = false;
-                    if (!editing) start_editing(-1), step_only = true;
+                    if (!editing) start_editing(-1, true);
+                    break;
+                case Action::Calibrate:
+                    save_set = false;
+                    if (!editing) start_editing(-1, true);
                     break;
                 case Action::Cancel: save_set = false, stop_editing(false); break;
                 case Action::Redraw:
@@ -1008,11 +947,12 @@ int main(int argc, char** argv) {
             st.camera = cse != vr::VRSettingsError_None || cam;
             st.editing = editing, st.drawn = drawn, st.moved = false;
             st.hands = status.hands;
-            st.room = static_cast<int>(room_st.state), st.learning = room_st.learning && !room_st.sides.done();
+            st.room = static_cast<int>(room_st.state), st.learning = room_st.learning && !room_st.sides.enough();
+            st.calib = calib.panel(), st.calibrating = calib.running();
             if (st.learning && st.room == 3 && !room_st.cameras) st.room = 5;
             const bool waiting = !room_st.usable() && room_st.state != RoomKeeper::State::NoMap;
             // (NoMap: zones from before the fingerprints)
-            st.unlearned = !st.learning && !room_st.sides.done() &&
+            st.unlearned = !st.learning && !room_st.sides.enough() &&
                            (room_st.usable() || (room_st.state == RoomKeeper::State::NoMap && !store.zones.empty()));
             for (const Zone& z : store.zones) st.moved = st.moved || (!z.here && (!waiting || !z.room));
             if (delete_armed >= 0 && now > delete_until) delete_armed = -1;
@@ -1029,7 +969,8 @@ int main(int argc, char** argv) {
                 if (stream_note && live) vr::VRNotifications()->RemoveNotification(stream_note), stream_note = 0;
             }
             if (st.link != status.link || st.camera != status.camera || st.editing != status.editing || st.drawn != status.drawn ||
-                st.delete_armed != status.delete_armed || st.room != status.room || st.learning != status.learning || st.moved != status.moved || st.unlearned != status.unlearned)
+                st.delete_armed != status.delete_armed || st.room != status.room || st.learning != status.learning || st.moved != status.moved || st.unlearned != status.unlearned ||
+                st.calib != status.calib || st.calibrating != status.calibrating)
                 panel_dirty = true;
             status = st;
         }
@@ -1050,6 +991,34 @@ int main(int argc, char** argv) {
             const Canvas& c = panel.draw(set, store, open_now, status, pc, autostart);
             vk.upload(panel_tex, c.data(), ZonesPanel::kW, c.height(), ov, panel_ov);
             panel_dirty = false;
+        }
+
+        // ---- the room calibration, and which finds of the tracker are hands
+        {
+            vr::TrackedDevicePose_t cp{};
+            vr::VRSystem()->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseRawAndUncalibrated, 0, &cp, 1);
+            peek::RoomCalibration::Buttons b;
+            b.menu = ov->IsDashboardVisible();
+            if (calib.active()) calib_buttons.read(b);
+            calib.update(now, cp, b);
+            if (calib.changed()) last_status = 0, panel_dirty = true;
+            bool hands_open = false;
+            for (const Zone& z : store.zones) hands_open = hands_open || (!editing && set.enabled && z.on && z.here && z.opens == Opens::HandInside);
+            const bool want = calib.running() || (hands_open && calib.in_place());
+            if (want != tracker_on) {
+                tracker_on = want;
+                if (!want) tracker.stop();
+                else if (!tracker.start("zonepeek-hands", peek::kZonepeekPort)) log("can't listen for hands on 127.0.0.1:%d: another program has it", peek::kZonepeekPort);
+            }
+            if (!hand_view.run(calib.running())) log("can't start the hand view (zonepeek-handview)");
+            uint8_t pkt[4096];
+            for (ssize_t n; tracker.fd() >= 0 && (n = recv(tracker.fd(), pkt, sizeof pkt, 0)) > 0;) {
+                fht::wire::Packet p;
+                if (!fht::read_packet(pkt, static_cast<int>(n), p) || (p.flags & fht::wire::kAhead)) continue;
+                if (calib.mode() == peek::HandJudge::Mode::Visible) hand_view.send(p, cp.mDeviceToAbsoluteTracking, now);
+                judge.packet(p, cp.mDeviceToAbsoluteTracking, cp.bPoseIsValid, now, calib.mode(), 0);
+            }
+            judge.tick(now);
         }
 
         // the zones in the game: open now, outside the editor ("Always open", or "Hand inside" with a hand or a
@@ -1082,8 +1051,9 @@ int main(int argc, char** argv) {
             }
             bool may_open = false;
             for (size_t i = 0; i < o.size(); ++i) may_open = may_open || o[i] || can[i];
-            room.zones_can_open(may_open);
-            const std::vector<bool> by_hand = hand_inside.update(store.zones, can, hand_zones, set.show_after_ms, set.hold_ms, now);
+            room.in_use(may_open);
+            const std::vector<bool> by_hand = hand_inside.update(store.zones, can, hand_zones, set.show_after_ms, set.hold_ms, now,
+                                                                    calib.in_place() && tracker.fd() >= 0 ? &judge : nullptr);
             for (size_t i = 0; i < o.size(); ++i) o[i] = o[i] || by_hand[i];
             const int chip = static_cast<int>(hand_inside.chip);
             if (chip != status.hands) status.hands = chip, panel_dirty = true;
@@ -1129,12 +1099,13 @@ int main(int argc, char** argv) {
             } else if (zone_ov[0] != vr::k_ulOverlayHandleInvalid) {
                 drop_zone_ovs();
             }
-            usleep(hand_zones ? 20000 : 100000);  // a hand going in a "Hand inside" zone: seen within 20 ms
+            pollfd pf{tracker.fd(), POLLIN, 0};  // the tracker's packets one by one, as they come
+            if (tracker.fd() >= 0) poll(&pf, 1, 100);
+            else usleep(hand_zones ? 20000 : 100000);  // a hand going in a "Hand inside" zone: seen within 20 ms
             continue;
         }
 
         // ---------------- the editor ----------------
-        if (room_st.state == RoomKeeper::State::NotFound) learn_new_room();  // looked for since the editor opened
         vr::TrackedDevicePose_t hp{};
         vr::VRSystem()->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseRawAndUncalibrated, 0, &hp, 1);
         const V3 head = pos_of(hp.mDeviceToAbsoluteTracking);
@@ -1146,6 +1117,59 @@ int main(int argc, char** argv) {
             was_dash = dash;
         }
         passthrough = room_want;  // the same switch as the eye in SteamVR's menu
+        // the room step
+        if (!room_st.usable() && !step) step = true, step_done_ns = 0, show_editor(true);  // lost while drawing
+        if (step) {
+            using K = RoomKeeper::State;
+            const Rgba violet{156, 123, 255, 255}, green{89, 191, 64, 255}, amber{229, 179, 59, 255};
+            const int64_t t_now = mono_ns();
+            const bool unknown = room_st.state == K::NoMap || room_st.state == K::NotFound;
+            peek::CalibCard k;
+            std::string key;
+            bool over = false;
+            if (calib.active()) {
+                key = calib.key(), k = calib.card();
+            } else if (!calibration_due && step_done_ns < 0) {  // it ended, or was abandoned
+                step_done_ns = 0;
+                check_room();  // (as the calibration left it)
+                if (!step_only) learn_room();
+                if (room_st.usable()) zones_to_room();
+                over = true;
+            } else if (calibration_due && (unknown || (room_st.usable() && (step_only || !calib.known(room_st.room))))) {
+                calibration_due = false, step_done_ns = -1;
+                calib.start(now, !step_only);
+            } else if (unknown) {  // lost while drawing, and not found again
+                learn_new_room();
+            } else if (dash) {
+                // (the menu is open: no card)
+            } else if (!room_st.cameras) {
+                k.title = "Close Handpeek", k.line = "It is using the cameras Zonepeek needs.", k.edge = amber;
+            } else if (!room_st.pictures) {
+                k.title = "No camera picture", k.line = "Restart SteamVR, then try again.", k.edge = amber;
+            } else if (!room_st.usable()) {
+                k.title = "Finding your room", k.line = "Turn your head slowly.", k.edge = violet;
+            } else {
+                if (!step_done_ns) step_done_ns = t_now, log("editor: room recognised");
+                if (calibration_due) calibration_due = false, room.learn(false);  // more of it, while the zones are drawn
+                k.title = "Room recognised", k.line = store.zones.empty() ? "Now draw your zones." : "Your zones are back.", k.edge = green;
+                over = t_now - step_done_ns > 2000000000LL;
+            }
+            if (over) {
+                step = false, step_done_ns = 0, b_down_ns = 0;
+                guide.drop();
+                shown_label = shown_legend = shown_banner = "-", zones_dirty = true;
+                show_editor(!dash);
+                if (step_only) stop_editing(true);
+                continue;
+            }
+            if (!calib.active() && !k.title.empty()) key = k.title + k.line;
+            if (have_vk) guide.show(key, [&] { return k; }, t_now);
+            if (!room_st.usable())
+                for (auto h : zone_ov)
+                    if (h != vr::k_ulOverlayHandleInvalid) ov->HideOverlay(h);
+            usleep(dash ? 30000 : 10000);
+            continue;
+        }
         if (dash) {
             usleep(30000);
             continue;
@@ -1191,90 +1215,6 @@ int main(int argc, char** argv) {
         const V3 tip = ball[active];
         const bool tip_ok = ok[active];
         const bool full_now = redraw < 0 && static_cast<int>(store.zones.size()) >= Store::kMaxZones;
-
-        // the room step
-        if (!room_st.usable() && !step) step = true, step_done_ns = 0, step_learned = false, show_editor(true);  // lost while drawing
-        if (step) {
-            const Rgba violet{156, 123, 255, 255}, green{89, 191, 64, 255}, amber{229, 179, 59, 255};
-            using Sides = peek::RoomSides;
-            const Sides& sides = room_st.sides;
-            const float p = sides.progress() + 0.01f * sides.count(Sides::Bare);
-            const bool learning = room_st.usable() && !sides.done() && !step_skipped;
-            if (p != step_progress) step_progress = p, step_moved_ns = now2;
-            // where the head looks, among the parts of the room
-            const auto& hm = hp.mDeviceToAbsoluteTracking.m;
-            const peek::Rigid& mr = room_st.map_from_room;
-            std::array<double, 3> right{};
-            for (int i = 0; i < 3; ++i) right[i] = mr.r[i][0] * hm[0][0] + mr.r[i][1] * hm[1][0] + mr.r[i][2] * hm[2][0];
-            const double look = sides.have_front ? sides.look(right) : 0;
-            if (!b_held) b_down_ns = 0;
-            if (learning) {
-                step_learned = true, step_done_ns = 0;
-                if (b_down_ns && now2 - b_down_ns > 1000000000LL) step_skipped = b_used = true, log("editor: room step skipped at %.0f %%", sides.progress() * 100);
-            }
-            std::string t, l1, l2, foot;
-            Rgba edge = violet;
-            float ring_at = 0;
-            bool arc = false;
-            if (!room_st.cameras) {
-                t = "Close Handpeek", l1 = "It is using the cameras.", l2 = "Zonepeek needs them to see your room.", edge = amber, ring_at = -1;
-            } else if (!room_st.pictures) {
-                t = "No camera picture", l1 = "Restart SteamVR, then try again.", edge = amber, ring_at = -1;
-            } else if (!room_st.usable()) {
-                t = "Finding your room", l1 = "Look towards your zones.", l2 = "Turn your head slowly.", ring_at = 0;
-            } else if (learning) {
-                arc = true;
-                const int here = Sides::side(look);
-                int next = -1;  // the nearest part still to see
-                double far = 1e9, way = 0;
-                for (int i = 0; i < Sides::kSides; ++i) {
-                    const double d = (i + 0.5) / Sides::kSides * 2 - 1 - look;
-                    if (sides.state[i] == Sides::ToSee && std::fabs(d) < far) far = std::fabs(d), way = d, next = i;
-                }
-                const bool still = now2 - step_moved_ns > 3000000000LL;
-                t = "Look around", l1 = "Turn your head slowly", l2 = "until every part is green.";
-                if (next < 0) {
-                    t = "Not enough to see", l1 = "Turn on a light, or move a little,", l2 = "then look around again.", edge = amber;
-                } else if (here >= 0 && sides.state[here] == Sides::ToSee) {
-                    if (still && sides.poor) t = "Hard to see here", l1 = "Too dark, or a bare wall.", l2 = "Keep looking a few seconds.", edge = amber;
-                } else if (still) {
-                    t = way < 0 ? "Turn to the left" : "Turn to the right", edge = amber;
-                    l1 = here < 0 ? "The rest of your room is there." : sides.state[here] == Sides::Learned ? "This part is learned already." : "Nothing to recognise in this part.";
-                    l2 = "Zonepeek needs to see the rest.";
-                }
-            } else {
-                if (!step_done_ns) {
-                    step_done_ns = now2;
-                    log("editor: room step done (%s, %.0f %%, %d bare)", step_skipped ? "skipped" : step_learned ? "learned" : "recognised",
-                        sides.progress() * 100, sides.count(Sides::Bare));
-                }
-                t = step_learned ? "Room learned" : "Room recognised";
-                l1 = step_only ? "Your zones will stay in place." : step_learned || store.zones.empty() ? "Now draw your zones." : "Your zones are back.";
-                edge = green, ring_at = 2, arc = step_learned;
-            }
-            if (learning) foot = b_down_ns ? "Keep holding B to skip..." : "Hold B to skip";
-            if (step_done_ns && (step_skipped || now2 - step_done_ns > 2000000000LL)) {
-                step = false, b_down_ns = 0;
-                shown_label = shown_legend = shown_banner = shown_card = "-", zones_dirty = true;
-                show_editor(true);
-                if (step_only) stop_editing(true);
-                continue;
-            }
-            const std::string key = t + l1 + foot + std::to_string(static_cast<int>(ring_at * 100)) +
-                                    (arc ? " " + std::to_string(std::lround(p * 100)) + " " + std::to_string(std::lround(std::clamp(look, -1.0, 1.0) * 20)) : "");
-            if (have_vk && card_ov != vr::k_ulOverlayHandleInvalid && key != shown_card && now2 - card_ns > 80000000LL) {
-                card_ns = now2;
-                Bits::card(card_pic, t, l1, l2, foot, edge, ring_at, arc ? &sides : nullptr, static_cast<float>(look));
-                vk.upload(card_tex, card_pic.data(), Bits::kCardW, Bits::kCardH, ov, card_ov);
-                ov->ShowOverlay(card_ov);
-                shown_card = key;
-            }
-            if (!room_st.usable())
-                for (auto h : zone_ov)
-                    if (h != vr::k_ulOverlayHandleInvalid) ov->HideOverlay(h);
-            usleep(20000);
-            continue;
-        }
 
         // what the ball touches (only when no zone is being drawn)
         hover_zone = hover_corner = -1;
@@ -1580,9 +1520,12 @@ int main(int argc, char** argv) {
     if (editing) stop_editing(true);
 
     cutter.stop();
+    calib.cancel("zonepeek closes");
+    hand_view.run(false);
+    guide.drop();
+    tracker.stop();
     hand_inside.stop();
     room.stop();
-    full.write(false);
     if (panel_ov != vr::k_ulOverlayHandleInvalid) {
         ov->ClearOverlayTexture(panel_ov), ov->ClearOverlayTexture(thumb_ov);
         usleep(150000);

@@ -4,6 +4,7 @@
 #include <vector>
 #include "app/editor.h"
 #include "app/zones_panel.h"
+#include "calib/calib_card.h"
 using namespace zonepeek;
 static void save(const char* f, const uint8_t* d, size_t n) { FILE* o = fopen(f, "wb"); fwrite(d, 1, n, o); fclose(o); }
 int main(int argc, char** argv) {
@@ -36,18 +37,17 @@ int main(int argc, char** argv) {
     { PanelStatus r = ps; r.room = 3; r.unlearned = true; const Canvas& c5 = panel.draw(s, st, {false, false}, r, pc, false);
       snprintf(p, sizeof p, "%s/panel-unlearned_%dx%d.rgba", out, c5.width(), c5.height()); save(p, c5.data(), (size_t)c5.width() * c5.height() * 4); }
     { const Rgba violet{156, 123, 255, 255}, green{89, 191, 64, 255}, amber{229, 179, 59, 255};
-      Canvas k(Bits::kCardW, Bits::kCardH);
-      peek::RoomSides sd;
-      sd.state[1] = sd.state[2] = sd.state[3] = peek::RoomSides::Learned;
-      auto put = [&](const char* n) { snprintf(p, sizeof p, "%s/card-%s_%dx%d.rgba", out, n, k.width(), k.height()); save(p, k.data(), k.width() * k.height() * 4ul); };
-      Bits::card(k, "Look around", "Turn your head slowly", "until every part is green.", "Hold B to skip", violet, 0, &sd, 0.45f); put("learn");
-      sd.state[3] = sd.state[1] = peek::RoomSides::ToSee;
-      Bits::card(k, "Turn to the left", "This part is learned already.", "Zonepeek needs to see the rest.", "Hold B to skip", amber, 0, &sd, 0); put("still");
-      for (auto& x : sd.state) x = peek::RoomSides::Learned;
-      Bits::card(k, "Room learned", "Now draw your zones.", "", "", green, 2, &sd, 0); put("done");
-      Bits::card(k, "Close Handpeek", "It is using the cameras.", "Zonepeek needs them to see your room.", "", amber, -1); put("handpeek");
-      sd.state[0] = peek::RoomSides::Bare, sd.state[4] = peek::RoomSides::ToSee;
-      Bits::card(k, "Hard to see here", "Too dark, or a bare wall.", "Keep looking a few seconds.", "Hold B to skip", amber, 0, &sd, 1); put("dark"); }
+      Canvas k(peek::CalibCard::kW, peek::CalibCard::kH);
+      auto put = [&](const char* n, const char* title, const char* line, Rgba edge) {
+          peek::CalibCard d; d.title = title, d.line = line, d.edge = edge, d.draw(k);
+          snprintf(p, sizeof p, "%s/card-%s_%dx%d.rgba", out, n, k.width(), k.height()); save(p, k.data(), k.width() * k.height() * 4ul); };
+      put("finding", "Finding your room", "Turn your head slowly.", violet), put("done", "Room recognised", "Your zones are back.", green);
+      put("handpeek", "Close Handpeek", "It is using the cameras Zonepeek needs.", amber), put("camera", "No camera picture", "Restart SteamVR, then try again.", amber); }
+    { PanelStatus r = ps; r.calib.state = peek::RoomCard::State::Here, r.calib.parts = 13, r.calib.things = 2, r.calib.stopped = 6; r.room = 3;
+      const Canvas& c6 = panel.draw(s, st, {false, false}, r, pc, false);
+      snprintf(p, sizeof p, "%s/panel-calibrated_%dx%d.rgba", out, c6.width(), c6.height()); save(p, c6.data(), (size_t)c6.width() * c6.height() * 4);
+      r.editing = r.drawn = r.calibrating = true; const Canvas& c7 = panel.draw(s, st, {false, false}, r, pc, false);
+      snprintf(p, sizeof p, "%s/panel-paused_%dx%d.rgba", out, c7.width(), c7.height()); save(p, c7.data(), (size_t)c7.width() * c7.height() * 4); }
     Outline o;
     o.draw({a.corner, a.corner + 4}, 0, true, false, "Zone 1 · Hand inside", {0, 1.2, 0}, 9);
     snprintf(p, sizeof p, "%s/outline_%dx%d.rgba", out, o.pic.width(), o.pic.height()); save(p, o.pic.data(), (size_t)o.pic.width() * o.pic.height() * 4);

@@ -25,11 +25,27 @@
     {
       "name": "/actions/zones/in/tip",
       "type": "pose"
+    },
+    {
+      "name": "/actions/calibration/in/next",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/calibration/in/abandon",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/calibration/in/held",
+      "type": "boolean"
     }
   ],
   "action_sets": [
     {
       "name": "/actions/zones",
+      "usage": "leftright"
+    },
+    {
+      "name": "/actions/calibration",
       "usage": "leftright"
     }
   ],
@@ -41,7 +57,11 @@
       "/actions/zones/in/toggle": "Passthrough / game",
       "/actions/zones/in/undo": "Undo",
       "/actions/zones/in/tip": "Pointer",
-      "/actions/zones/in/shape": "Rectangle / circle, or how a zone opens"
+      "/actions/zones/in/shape": "Rectangle / circle, or how a zone opens",
+      "/actions/calibration": "Room calibration",
+      "/actions/calibration/in/next": "Next (hold)",
+      "/actions/calibration/in/abandon": "Abandon (hold)",
+      "/actions/calibration/in/held": "Controller in the hand"
     }
   ]
 }

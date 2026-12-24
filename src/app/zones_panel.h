@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "app/settings.h"
+#include "calib/room_card.h"
 #include "ui/ui_paint.h"
 #include "zones/zones.h"
 
@@ -17,7 +18,7 @@ using peek::Rgba;
 using peek::UiFonts;
 namespace paint = peek::paint;
 
-enum class Action { None, LearnRoom, Toggle, Edit, Cancel, Redraw, Delete, Realign, ZoneOn, ZoneAlways, ZoneHand, FeatherDown, FeatherUp, OpacityDown, OpacityUp,
+enum class Action { None, LearnRoom, Calibrate, Toggle, Edit, Cancel, Redraw, Delete, Realign, ZoneOn, ZoneAlways, ZoneHand, FeatherDown, FeatherUp, OpacityDown, OpacityUp,
                     ShowDown, ShowUp, HoldDown, HoldUp, Autostart, Ghost, PcStart, PcRestart, PcPair, PcSetup };
 
 struct PanelStatus {
@@ -31,6 +32,8 @@ struct PanelStatus {
                           // 4 not found, 5 Handpeek 1 has the cameras, 6 no pictures from the cameras
     bool learning = false;  // found, but more of the room is still being learned
     bool unlearned = false; // there are zones, but too little of the room is learned to find it again
+    peek::RoomCard calib;  // the room calibration, shared with Handpeek
+    bool calibrating = false;  // it runs in the editor now
     int hands = 0;        // "Hand inside" (HandInside::Chip): 0 no such zone open-able, 1 hands, 2 controllers,
                           // 3 Handpeek 1 has the cameras, 4 waiting for the hand tracker
 };
@@ -48,7 +51,7 @@ public:
     std::string version;  // shown at the bottom, from the install's VERSION file
 
     // Height for this many zone rows (the panel grows with the list).
-    static int height(int zones) { return 870 + rows_h(zones); }
+    static int height(int zones) { return 870 + peek::RoomCard::kH + 16 + rows_h(zones); }
 
     // The bar icon, drawn like SteamVR's own and like handpeek's (grey glyph, status square in the lower right
     // corner with a transparent gap and a small glyph cut out of it; badge alpha 0: no square). Glyph: a dashed
@@ -148,6 +151,10 @@ public:
                 paint::circle(c_, sx, sy, 9, kWhite);
                 const float lw = f.regular.width("Steam button", 24);
                 f.regular.draw(c_, sx - lw / 2, sy + 110, "Steam button", 24, kMuted);
+                pill(tx, cardy + ch - 100, 240, 70, "Cancel", kButton, Action::Cancel);
+            } else if (ps.calibrating) {
+                f.bold.draw(c_, tx, cardy + 130, "Room calibration paused", 60, kWhite);
+                f.regular.draw(c_, tx, cardy + 190, "Close this menu to go on.", 31, kMuted);
                 pill(tx, cardy + ch - 100, 240, 70, "Cancel", kButton, Action::Cancel);
             } else {
                 f.regular.draw(c_, tx, cardy + 60, "Step 2 of 2", 26, Rgba{240, 236, 255, 255});
@@ -254,7 +261,11 @@ public:
         toggle(gx + hw - 28 - 104, ay + (ah - 58) / 2, s.ghost_zones);
         hits_.push_back({static_cast<int>(gx), static_cast<int>(ay), static_cast<int>(hw), static_cast<int>(ah), Action::Ghost, -1});
 
-        const float py = ay + ah + 16;
+        const float ry = ay + ah + 16;
+        float b[4];
+        if (ps.calib.draw(c_, m, ry, kW - 2 * m, b))
+            hits_.push_back({static_cast<int>(b[0]) - 10, static_cast<int>(b[1]) - 10, static_cast<int>(b[2]) + 20, static_cast<int>(b[3]) + 20, Action::Calibrate, -1});
+        const float py = ry + peek::RoomCard::kH + 16;
         pc_card(m, py, kW - 2 * m, 124, pc, ps.link == 0);
 
         if (!version.empty()) {

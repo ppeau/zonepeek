@@ -55,6 +55,7 @@ static int play(const Rec& rec, int first, int sets, peek::FramesWriter& w, cons
     return n;
 }
 
+#ifndef CALIB_RUN  // (calib_run.cpp uses what is above)
 int main(int argc, char** argv) {
     if (argc < 4) return 2;
     const Rec before(argv[1]), after(argv[2]);
@@ -63,8 +64,9 @@ int main(int argc, char** argv) {
         std::ifstream f(argv[3]);
         for (int i = 0; i < 3; ++i) f >> truth.r[i][0] >> truth.r[i][1] >> truth.r[i][2] >> truth.t[i];
     }
-    const std::string map = "/tmp/room_sim.map";
-    remove(map.c_str()), remove((map + ".old").c_str()), remove(peek::hands_run("zonepeek-room").c_str());
+    const std::string dir = "/tmp/room_sim";
+    if (system(("rm -rf " + dir + " && mkdir -p " + dir).c_str()) != 0) return 2;
+    remove(peek::hands_run("peek-room").c_str());
     auto log = [](const std::string& s) { std::printf("       %s\n", s.c_str()); };
     using S = RoomKeeper::State;
     peek::FramesWriter w;
@@ -75,7 +77,7 @@ int main(int argc, char** argv) {
     vr::VRSystem()->universe = 111;
     {  // someone who doesn't turn the head: stuck at one part, however long it takes
         RoomKeeper k;
-        k.start(map, log);
+        k.start("zonepeek", "", log, dir);
         usleep(300000);
         k.learn(true);
         int n = 0;
@@ -86,7 +88,7 @@ int main(int argc, char** argv) {
     }
     {
         RoomKeeper k;
-        k.start(map, log);
+        k.start("zonepeek", "", log, dir);
         usleep(300000);
         expect("nothing learned yet", k.status().state == S::NoMap);
         k.learn(true);
@@ -105,14 +107,14 @@ int main(int argc, char** argv) {
     }
     {  // Zonepeek closed and opened again in the same SteamVR
         RoomKeeper k;
-        k.start(map, log);
+        k.start("zonepeek", "", log, dir);
         usleep(500000);
         expect("same SteamVR: zones back at once", k.status().usable());
     }
     vr::VRSystem()->universe = 222;
     {
         RoomKeeper k;
-        k.start(map, log);
+        k.start("zonepeek", "", log, dir);
         usleep(500000);
         expect("after a restart: zones wait", k.status().state == S::Checking && k.status().room == z.room);
         const int n = play(after, 0, 60, w, [&] { return k.status().usable(); });
@@ -142,22 +144,22 @@ int main(int argc, char** argv) {
     }
     {  // no zones: nothing is looked for, until there are some
         RoomKeeper k;
-        remove(peek::hands_run("zonepeek-room").c_str());
-        k.zones_exist(false);
-        k.start(map, log);
+        remove(peek::hands_run("peek-room").c_str());
+        k.needed(false);
+        k.start("zonepeek", "", log, dir);
         usleep(500000);
         expect("no zones: not looking", k.status().state == S::NoMap && peek::tracker_client_age(true) > 1000);
-        k.zones_exist(true);
+        k.needed(true);
         usleep(400000);
         expect("zones again: checking", k.status().state == S::Checking);
-        k.zones_exist(false);
+        k.needed(false);
         usleep(400000);
         expect("all deleted: stops looking", k.status().state == S::NoMap && peek::tracker_client_age(true) > 1000);
     }
     {  // pictures that are no room at all
         RoomKeeper k;
-        remove(peek::hands_run("zonepeek-room").c_str());
-        k.start(map, log);
+        remove(peek::hands_run("peek-room").c_str());
+        k.start("zonepeek", "", log, dir);
         Rec none = after;
         const auto t0 = std::chrono::steady_clock::now();
         std::mt19937 rng(1);
@@ -174,7 +176,64 @@ int main(int argc, char** argv) {
             usleep(200000);
         }
         expect("another place: not found, asks to look around", k.status().state == S::LookAround);
+        // asked for again (a calibration): searched from the start, and the answer comes sooner
+        k.search();
+        expect("asked for: searched again at once", k.status().state == S::Checking);
+        const auto t1 = std::chrono::steady_clock::now();
+        while (k.status().state != S::NotFound && std::chrono::steady_clock::now() - t1 < std::chrono::seconds(25)) {
+            w.write(peek::hands_now_ns(), [&](peek::CameraFrame (&c)[2]) {
+                for (auto& x : c) {
+                    x.width = 1056, x.height = 1024, x.fx = x.fy = 325, x.cx = 525, x.cy = 510;
+                    std::memcpy(x.luma, noise.data(), noise.size());
+                }
+            });
+            usleep(200000);
+        }
+        const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count();
+        std::printf("     answer after %.0f s\n", took);
+        expect("... not found within 20 s", k.status().state == S::NotFound && took < 20);
+    }
+    {  // two apps: what one finds or learns, the other knows
+        remove(peek::hands_run("peek-room").c_str());
+        RoomKeeper a, b;
+        a.start("zonepeek", "", log, dir), b.start("handpeek", "", log, dir);
+        usleep(400000);
+        play(after, 0, 80, w, [&] { return a.status().usable() && b.status().usable(); });
+        expect("two apps at once: both find the room", a.status().usable() && b.status().usable());
+        const auto old = a.status().room;
+        b.learn(true);
+        play(after, 0, 8, w, [] { return false; });
+        b.keep_learned();
+        usleep(2600000);
+        expect("one learns a new room: the other has it, in place", a.status().usable() && a.status().room == b.status().room && a.status().room != old);
+        expect("the room before is kept", access((dir + "/room-" + std::to_string(old) + ".map").c_str(), F_OK) == 0);
+    }
+    if (argc > 4) {  // another known room is the last one used: this one is found among the others
+        remove(peek::hands_run("peek-room").c_str());
+        const std::string d2 = dir + "/two";
+        if (system(("mkdir -p " + d2 + " && cp " + std::string(argv[4]) + " " + d2 + "/room.map").c_str()) != 0) return 2;
+        const std::string mine = dir + "/room-" + std::to_string(z.room) + ".map";
+        if (system(("cp " + mine + " " + d2 + "/").c_str()) != 0) return 2;
+        RoomKeeper k;
+        k.start("zonepeek", "", log, d2);
+        usleep(400000);
+        for (int i = 0; i < 12 && !k.status().usable(); ++i) play(after, 0, 60, w, [&] { return k.status().usable(); });
+        expect("another room known: found among the others", k.status().usable() && k.status().room == z.room);
+        usleep(200000);
+        peek::RoomMap m;
+        expect("... and is the one in use now", m.load(d2 + "/room.map") && m.id() == z.room);
+        expect("... the other one kept", system(("test $(ls " + d2 + "/*.map | wc -l) = 2").c_str()) == 0);
+    }
+    {  // taken over from where Zonepeek kept it before
+        const std::string d3 = dir + "/three";
+        if (system(("mkdir -p " + d3).c_str()) != 0) return 2;
+        RoomKeeper k;
+        k.needed(false);
+        k.start("zonepeek", dir + "/room.map", log, d3);
+        usleep(200000);
+        expect("the fingerprint of an older version is taken over", system(("cmp -s " + dir + "/room.map " + d3 + "/room.map").c_str()) == 0);
     }
     std::printf(bad ? "%d FAILED\n" : "all passed\n", bad);
     return bad != 0;
 }
+#endif

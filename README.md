@@ -9,8 +9,12 @@ draw yourself in VR.
 - Resize, delete or add zones; they are saved on the headset.
 - A zone can stay always open, or open only while one of your hands is in it.
 
-Zonepeek replaces [handpeek](https://github.com/ppeau/handpeek) (holes around the hands): both are built on
-[peekengine](https://github.com/ppeau/peekengine), and installing one removes the other.
+- The first time you draw in a room, a short room calibration comes first: it learns your room, so your zones come back in
+  place after SteamVR restarts, and what looks like a hand there but isn't. Handpeek 2 uses the same one.
+
+Zonepeek works alone or together with [Handpeek](https://github.com/ppeau/handpeek) 2 (holes around the hands): both are
+built on [peekengine](https://github.com/ppeau/peekengine) and share one hand tracker and one room calibration. Handpeek
+1.x keeps the cameras for itself: close it while Zonepeek looks for your room, or update it.
 
 PCVR only (SteamVR streaming from your PC), Steam Frame only.
 
@@ -23,7 +27,7 @@ PCVR only (SteamVR streaming from your PC), Steam Frame only.
 ## Development
 
 - `engine/` is peekengine, a git submodule: clone with `git clone --recurse-submodules`, or run
-  `git submodule update --init`.
+  `git submodule update --init --recursive`.
 - Build for the Frame: `scripts/build-arm64.sh` (x86_64 Linux / WSL; needs
   `cmake ninja-build g++-aarch64-linux-gnu patchelf`).
 
