@@ -15,7 +15,7 @@ int main(int argc, char** argv) {
     a.corner[0] = {-0.3, 0.75, -0.55}; a.corner[1] = {0.12, 0.75, -0.55}; a.corner[2] = {0.12, 0.75, -0.37}; a.corner[3] = {-0.3, 0.75, -0.37};
     Zone b; b.id = 2; b.name = "Zone 2"; b.shape = Shape::Circle; b.opens = Opens::Always; b.centre = {0.35, 0.8, -0.5}; b.radius = 0.15; b.facing = {0, 0.4, 0.9};
     st.zones = {a, b};
-    Settings s; PanelStatus ps; ps.link = 0; PcCard pc; pc.installed = true; pc.state = "running";
+    Settings s; PanelStatus ps; ps.link = 0; ps.room = 3; PcCard pc; pc.installed = true; pc.state = "running";
     ZonesPanel panel; panel.version = "v0.1.0";
     const Canvas& c = panel.draw(s, st, {false, false}, ps, pc, false);
     snprintf(p, sizeof p, "%s/panel_%dx%d.rgba", out, c.width(), c.height()); save(p, c.data(), (size_t)c.width() * c.height() * 4);
@@ -43,7 +43,7 @@ int main(int argc, char** argv) {
           snprintf(p, sizeof p, "%s/card-%s_%dx%d.rgba", out, n, k.width(), k.height()); save(p, k.data(), k.width() * k.height() * 4ul); };
       put("finding", "Finding your room", "Turn your head slowly.", violet), put("done", "Room recognised", "Your zones are back.", green);
       put("handpeek", "Close Handpeek", "It is using the cameras Zonepeek needs.", amber), put("camera", "No camera picture", "Restart SteamVR, then try again.", amber); }
-    { PanelStatus r = ps; r.calib.state = peek::RoomCard::State::Here, r.calib.parts = 13, r.calib.things = 2, r.calib.stopped = 6; r.room = 3;
+    { PanelStatus r = ps; r.calib.state = peek::RoomCard::State::Here, r.calib.parts = 15, r.calib.things = 1, r.calib.stopped = 6; r.room = 3;
       const Canvas& c6 = panel.draw(s, st, {false, false}, r, pc, false);
       snprintf(p, sizeof p, "%s/panel-calibrated_%dx%d.rgba", out, c6.width(), c6.height()); save(p, c6.data(), (size_t)c6.width() * c6.height() * 4);
       r.editing = r.drawn = r.calibrating = true; const Canvas& c7 = panel.draw(s, st, {false, false}, r, pc, false);

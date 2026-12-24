@@ -34,6 +34,7 @@
 #include "calib/calib_ui.h"
 #include "output/packet.h"
 #include "tracker/hands_client.h"
+#include "ui/bar_icon.h"
 #include "app/room_keeper.h"
 #include "core/blending.h"
 #include "app/settings.h"
@@ -299,66 +300,10 @@ private:
 
 // ---- bar icon, as Handpeek: one PNG file per state ----
 enum class Dot { None, Green, Orange, Red };
-constexpr int kIconW = 96, kIconPad = 20;
 std::vector<uint8_t> bar_icon(Dot dot) {
     using P = ZonesPanel;
-    auto sq = P::icon(kIconW, dot == Dot::Green ? P::kIconGreen : dot == Dot::Orange ? P::kIconOrange : dot == Dot::Red ? P::kIconRed : P::kIconNone);
-    std::vector<uint8_t> out(static_cast<size_t>(kIconW) * (kIconW + kIconPad) * 4, 0);
-    std::copy(sq.begin(), sq.end(), out.begin() + static_cast<size_t>(kIconW) * kIconPad * 4);
-    return out;
+    return P::icon(peek::BarIcon::kW, dot == Dot::Green ? P::kIconGreen : dot == Dot::Orange ? P::kIconOrange : dot == Dot::Red ? P::kIconRed : P::kIconNone);
 }
-// A PNG file of an RGBA picture (stored, not compressed), for SetOverlayFromFile and the menu picture.
-bool write_png(const std::string& path, const uint8_t* rgba, int w, int h) {
-    static uint32_t table[256];
-    if (!table[1])
-        for (uint32_t i = 0; i < 256; ++i) {
-            uint32_t c = i;
-            for (int k = 0; k < 8; ++k) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            table[i] = c;
-        }
-    std::vector<uint8_t> out = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
-    auto be32 = [](std::vector<uint8_t>& v, uint32_t x) {
-        for (int s = 24; s >= 0; s -= 8) v.push_back(static_cast<uint8_t>(x >> s));
-    };
-    auto chunk = [&](const char* type, const std::vector<uint8_t>& data) {
-        be32(out, static_cast<uint32_t>(data.size()));
-        const size_t from = out.size();
-        out.insert(out.end(), type, type + 4);
-        out.insert(out.end(), data.begin(), data.end());
-        uint32_t c = 0xFFFFFFFFu;
-        for (size_t i = from; i < out.size(); ++i) c = table[(c ^ out[i]) & 0xFF] ^ (c >> 8);
-        be32(out, c ^ 0xFFFFFFFFu);
-    };
-    std::vector<uint8_t> hdr;
-    be32(hdr, static_cast<uint32_t>(w)), be32(hdr, static_cast<uint32_t>(h));
-    hdr.insert(hdr.end(), {8, 6, 0, 0, 0});
-    chunk("IHDR", hdr);
-    std::vector<uint8_t> raw;
-    for (int y = 0; y < h; ++y) {
-        raw.push_back(0);
-        raw.insert(raw.end(), rgba + static_cast<size_t>(y) * w * 4, rgba + static_cast<size_t>(y + 1) * w * 4);
-    }
-    std::vector<uint8_t> z = {0x78, 0x01};
-    uint32_t a = 1, b = 0;
-    for (uint8_t v : raw) a = (a + v) % 65521, b = (b + a) % 65521;
-    for (size_t i = 0; i < raw.size();) {
-        const size_t n = std::min<size_t>(65535, raw.size() - i);
-        z.push_back(i + n == raw.size() ? 1 : 0);
-        z.push_back(static_cast<uint8_t>(n)), z.push_back(static_cast<uint8_t>(n >> 8));
-        z.push_back(static_cast<uint8_t>(~n)), z.push_back(static_cast<uint8_t>(~n >> 8));
-        z.insert(z.end(), raw.begin() + i, raw.begin() + i + n);
-        i += n;
-    }
-    be32(z, (b << 16) | a);
-    chunk("IDAT", z);
-    chunk("IEND", {});
-    FILE* f = fopen((path + ".tmp").c_str(), "wb");
-    if (!f) return false;
-    const bool ok = fwrite(out.data(), 1, out.size(), f) == out.size();
-    fclose(f);
-    return ok && rename((path + ".tmp").c_str(), path.c_str()) == 0;
-}
-
 // ---- "Start with SteamVR", as Handpeek: off unless the user turns it on ----
 std::string autostart_unit() { return home() + "/.config/systemd/user/zonepeek-autostart.service"; }
 bool autostart_on() {
@@ -383,7 +328,8 @@ bool set_autostart(bool on) {
             "[Service]\nExecStart=/bin/sh -c 'last=; while :; do p=$$(pgrep -x vrcompositor | head -n1); "
             "if [ -n \"$$p\" ] && [ \"$$p\" != \"$$last\" ]; then last=$$p; sleep 5; "
             "systemctl --user -q is-active zonepeek-holes.service || /usr/bin/systemd-run --user --unit=zonepeek-holes "
-            "--collect --setenv=ZONEPEEK_RELAUNCHED=1 %%h/.local/share/zonepeek/current/bin/zonepeek-holes; fi; sleep 3; done'\n"
+            "--collect --property=ExecStopPost=%%h/.local/share/peekengine/bin/peek-settle "
+            "--setenv=ZONEPEEK_RELAUNCHED=1 %%h/.local/share/zonepeek/current/bin/zonepeek-holes; fi; sleep 3; done'\n"
             "Restart=always\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n");
     fclose(f);
     const int r = system("/usr/bin/systemctl --user daemon-reload && /usr/bin/systemctl --user enable --now "
@@ -460,7 +406,7 @@ int main(int argc, char** argv) {
         }
         if (!strcmp(argv[i], "--write-icon") && i + 1 < argc) {  // the menu picture, for the build
             auto m = ZonesPanel::menu_picture();
-            return write_png(argv[++i], m.data(), 256, 256) ? 0 : 1;
+            return peek::write_png(argv[++i], m.data(), 256, 256) ? 0 : 1;
         }
     }
     std::signal(SIGINT, on_signal);
@@ -563,17 +509,9 @@ int main(int argc, char** argv) {
         for (auto& t : zone_tex) vk.own(t);
     }
     vr::VROverlayHandle_t panel_ov = vr::k_ulOverlayHandleInvalid, thumb_ov = vr::k_ulOverlayHandleInvalid;
-    bool icon_written[4] = {};
-    auto show_icon = [&](Dot dot) {
-        if (thumb_ov == vr::k_ulOverlayHandleInvalid) return false;
-        const std::string file = run_dir() + "/zonepeek-icon-" + std::to_string(static_cast<int>(dot)) + ".png";
-        bool& done = icon_written[static_cast<int>(dot)];
-        if (!done) {
-            auto icon = bar_icon(dot);
-            done = write_png(file, icon.data(), kIconW, kIconW + kIconPad);
-        }
-        return done && ov->SetOverlayFromFile(thumb_ov, file.c_str()) == vr::VROverlayError_None;
-    };
+    peek::BarIcon bar;  // ready before the bar sees the app
+    bar.prepare("zonepeek", {bar_icon(Dot::None), bar_icon(Dot::Green), bar_icon(Dot::Orange), bar_icon(Dot::Red)});
+    bar.want(static_cast<int>(Dot::Orange));  // until the first status check
     int panel_h = ZonesPanel::height(static_cast<int>(store.zones.size()));
     auto panel_size = [&]() {
         ov->SetOverlayWidthInMeters(panel_ov, 2.0f * ZonesPanel::kW / 900.0f);
@@ -582,10 +520,10 @@ int main(int argc, char** argv) {
     };
     if (have_vk) {
         if (ov->CreateDashboardOverlay("zonepeek.holes.panel", "Zonepeek", &panel_ov, &thumb_ov) == vr::VROverlayError_None) {
+            bar.update(thumb_ov, mono_ns());
             panel_size();
             ov->SetOverlayInputMethod(panel_ov, vr::VROverlayInputMethod_Mouse);
             ov->SetOverlayFlag(panel_ov, vr::VROverlayFlags_EnableControlBarClose, true);  // "Close" in the bar
-            show_icon(Dot::Orange);
         } else {
             log("can't add the dashboard panel");
         }
@@ -604,10 +542,6 @@ int main(int argc, char** argv) {
     int restart_left_shown = 0;
     bool autostart = autostart_on();
     PanelStatus status;
-    Dot shown_dot = Dot::None;
-    // The bar sometimes misses an icon change (two in the same second: it then shows a question mark until the next
-    // change, seen with Handpeek 2026-12-21): the icon is set again 2 s after each change and when the dashboard opens.
-    int64_t icon_again_ns = 0;
     bool panel_dirty = true, panel_drawn = false;
     int64_t last_status = 0, stream_seen_ns = 0, stream_warned_ns = 0;
     const int64_t started_ns = mono_ns();
@@ -830,17 +764,14 @@ int main(int argc, char** argv) {
             const long long mt = file_mtime_ns(settings_path());
             if (mt != set_mtime) set_mtime = mt, load_settings(settings_path(), set), panel_dirty = true;
         }
-        if (icon_again_ns && now > icon_again_ns) {
-            icon_again_ns = 0;
-            if (shown_dot != Dot::None) show_icon(shown_dot);
-        }
+        bar.update(thumb_ov, now);
         room.needed(!store.zones.empty() || editing);
+        room.paused(!set.enabled && !editing && !calib.active());
         if (check_room()) zones_dirty = true, panel_dirty = true, last_status = 0;
         vr::VREvent_t ev;
         while (vr::VRSystem()->PollNextEvent(&ev, sizeof ev))
         {
             if (ev.eventType == vr::VREvent_Quit) vr::VRSystem()->AcknowledgeQuit_Exiting(), g_stop = true;
-            else if (ev.eventType == vr::VREvent_DashboardActivated && shown_dot != Dot::None) icon_again_ns = now + 500000000LL;
             if (ev.eventType == kRoomViewShown || ev.eventType == kRoomViewHidden) {
                 room_view.shown = ev.eventType == kRoomViewShown;
                 log("room view is %s", room_view.shown ? "shown" : "hidden");
@@ -958,7 +889,7 @@ int main(int argc, char** argv) {
             if (delete_armed >= 0 && now > delete_until) delete_armed = -1;
             st.delete_armed = delete_armed;
             const Dot dot = !set.enabled ? Dot::None : st.link == 0 ? Dot::Green : st.link == 1 ? Dot::Orange : Dot::Red;
-            if (dot != shown_dot) show_icon(dot), shown_dot = dot, icon_again_ns = now + 2000000000LL;
+            bar.want(static_cast<int>(dot));
             if (st.link == 2) {
                 if (!stream_warned_ns || now - stream_warned_ns > 300000000000LL) {
                     stream_note = notify(panel_ov, "Zonepeek: the Steam Frame is not connected to SteamVR on the PC.");
@@ -1151,7 +1082,9 @@ int main(int argc, char** argv) {
             } else {
                 if (!step_done_ns) step_done_ns = t_now, log("editor: room recognised");
                 if (calibration_due) calibration_due = false, room.learn(false);  // more of it, while the zones are drawn
-                k.title = "Room recognised", k.line = store.zones.empty() ? "Now draw your zones." : "Your zones are back.", k.edge = green;
+                bool none_here = true;  // (the others are another room's)
+                for (const Zone& q : store.zones) none_here = none_here && !q.here;
+                k.title = "Room recognised", k.line = none_here ? "Now draw your zones." : "Your zones are back.", k.edge = green;
                 over = t_now - step_done_ns > 2000000000LL;
             }
             if (over) {

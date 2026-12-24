@@ -41,7 +41,7 @@ if [ "${1:-}" = "--uninstall" ]; then
     peek_unregister zonepeek       # forgets the app, and turns the passthrough setting back off if nothing else needs it
     peek_uninstall_engine zonepeek  # the shared parts go if Handpeek doesn't use them
   fi
-  rm -rf "/run/user/$(id -u)/zonepeek-zones" "/run/user/$(id -u)/zonepeek-room" "${PREFIX:?}"
+  rm -rf "/run/user/$(id -u)/zonepeek-zones" "/run/user/$(id -u)/zonepeek-room" "/run/user/$(id -u)"/zonepeek-icon-*.png "${PREFIX:?}"
   [ "$PEEK_RESTART" = 1 ] && say "restart SteamVR to unload the layer from the compositor"
   say "removed (your zones are kept in ~/.config/zonepeek, and your room in ~/.config/peekengine: delete them to remove them too)"
   exit 0
@@ -84,8 +84,6 @@ PY
   (cd "$TMP" && grep " ${ASSET}\$" SHA256SUMS | sha256sum -c --quiet -) || die "checksum mismatch"
 fi
 
-# a running Zonepeek is closed first (it is started again from the menu)
-systemctl --user stop zonepeek-holes.service >/dev/null 2>&1 || true
 # A Zonepeek that runs is closed: it would go on with its old parts.
 systemctl --user stop zonepeek-holes.service >/dev/null 2>&1 || true
 if pkill -TERM -x zonepeek-holes 2>/dev/null; then  # started from SteamVR's menu: not that service
@@ -101,6 +99,12 @@ ln -sfn "$DEST" "$PREFIX/current"
 # The parts shared with Handpeek (see the top)
 . "$PREFIX/current/share/zonepeek/engine-install.sh"
 peek_install_engine zonepeek
+# "Start with SteamVR" turned on with an earlier version: its service gets the same clean-up as the menu entry
+AUTO="${HOME}/.config/systemd/user/zonepeek-autostart.service"
+if [ -f "$AUTO" ] && ! grep -q peek-settle "$AUTO"; then
+  sed -i 's|--collect |--collect --property=ExecStopPost=%h/.local/share/peekengine/bin/peek-settle |' "$AUTO"
+  systemctl --user daemon-reload >/dev/null 2>&1 || true
+fi
 
 # "Zonepeek" in the Frame's "Launch a program" menu
 mkdir -p "${HOME}/.local/share/applications"
@@ -109,7 +113,7 @@ cat > "${HOME}/.local/share/applications/zonepeek.desktop" <<EOD
 Type=Application
 Name=Zonepeek
 Comment=Passthrough zones you draw in your room
-Exec=/usr/bin/systemd-run --user --unit=zonepeek-holes --collect $PREFIX/current/bin/zonepeek-holes
+Exec=/usr/bin/systemd-run --user --unit=zonepeek-holes --collect --property=ExecStopPost=${HOME}/.local/share/peekengine/bin/peek-settle $PREFIX/current/bin/zonepeek-holes
 Icon=$PREFIX/current/share/zonepeek/zonepeek.png
 Terminal=false
 Categories=Utility;
