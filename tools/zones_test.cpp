@@ -91,6 +91,93 @@ int main() {
         expect("tilted circle: normal tilted 40 deg", std::fabs(f.y), std::cos(0.7) - 0.001, std::cos(0.7) + 0.001);
         expect("3 points in a line: refused", !circle_from_3(o, o + V3{0.1, 0, 0}, o + V3{0.2, 0, 0}, {0, 1, 0}, c, r, f), 1, 1);
     }
+    // 8 the cut of a zone in an eye (what the compositor uses): a point of the room seen in an eye, taken back to the
+    // zone's flat coordinates, must land where it is on the zone; behind the eye, W < 0.
+    {
+        // an eye 1.2 m up, looking down 35 deg and turned 20 deg, the Frame's projection (t, b flipped)
+        const double pitch = -0.61, yaw = 0.35;
+        const V3 eye_at{0.03, 1.2, 0.1};
+        // room from eye: yaw about y, then pitch about x; eye from room = its transpose
+        const double cy = std::cos(yaw), sy = std::sin(yaw), cp = std::cos(pitch), sp = std::sin(pitch);
+        const double R[3][3] = {{cy, sy * sp, sy * cp}, {0, cp, -sp}, {-sy, cy * sp, cy * cp}};
+        EyeView e;
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) e.rot[i][j] = R[j][i];
+        const double at[3] = {eye_at.x, eye_at.y, eye_at.z};
+        for (int i = 0; i < 3; ++i) e.pos[i] = -(e.rot[i][0] * at[0] + e.rot[i][1] * at[1] + e.rot[i][2] * at[2]);
+        e.l = -1.39, e.r = 0.84, e.t = -1.1, e.b = 0.95;
+        auto see = [&](V3 p, double& u, double& v) {
+            const V3 q{e.rot[0][0] * p.x + e.rot[0][1] * p.y + e.rot[0][2] * p.z + e.pos[0],
+                       e.rot[1][0] * p.x + e.rot[1][1] * p.y + e.rot[1][2] * p.z + e.pos[1],
+                       e.rot[2][0] * p.x + e.rot[2][1] * p.y + e.rot[2][2] * p.z + e.pos[2]};
+            u = (q.x / -q.z - e.l) / (e.r - e.l), v = (-q.y / -q.z - e.t) / (e.b - e.t);
+        };
+        auto back = [](const ZoneCut& k, double u, double v, double& x, double& y) {
+            const double X = k.h[0][0] * u + k.h[0][1] * v + k.h[0][2], Y = k.h[1][0] * u + k.h[1][1] * v + k.h[1][2];
+            const double W = k.h[2][0] * u + k.h[2][1] * v + k.h[2][2];
+            x = X / W, y = Y / W;
+            return W;
+        };
+        // the desk rectangle of test 1 (off square a little: 42 x 18 cm, 2 cm lower at the back)
+        ZoneCut k;
+        expect("cut: rectangle made", zone_cut(r, e, k), 1, 1);
+        double worst = 0, wmin = 1e9;
+        const double sx[4] = {-1, 1, 1, -1}, sy2[4] = {-1, -1, 1, 1};
+        for (int i = 0; i < 4; ++i) {
+            double u, v, x, y;
+            see(r.corner[i], u, v);
+            wmin = std::min(wmin, back(k, u, v, x, y));
+            worst = std::max({worst, std::fabs(x - sx[i] * k.hw), std::fabs(y - sy2[i] * k.hh)});
+        }
+        expect("cut: rectangle corners land on its corners (m)", worst, 0, 1e-6);
+        expect("cut: in front, W > 0", wmin > 0, 1, 1);
+        {
+            double u, v, x, y;
+            see((r.corner[0] + r.corner[2]) * 0.5, u, v);
+            back(k, u, v, x, y);
+            expect("cut: rectangle middle is inside", std::max(std::fabs(x) - k.hw, std::fabs(y) - k.hh) < 0, 1, 1);
+            see(r.corner[1] + (r.corner[1] - r.corner[0]) * 0.1, u, v);
+            back(k, u, v, x, y);
+            expect("cut: 4 cm past the right edge is outside (m)", std::fabs(x) - k.hw, 0.035, 0.05);
+        }
+        // the tilted circle of test 7, 40 deg
+        Zone t;
+        t.shape = Shape::Circle, t.centre = {0.2, 0.75, -0.45}, t.radius = 0.08;
+        t.facing = unit({0, std::cos(0.7), std::sin(0.7)});
+        expect("cut: circle made", zone_cut(t, e, k), 1, 1);
+        V3 c, ex, ey;
+        zone_frame(t, c, ex, ey);
+        worst = 0;
+        for (int i = 0; i < 12; ++i) {
+            const double a = i * 0.5236;
+            for (double f : {0.0, 0.5, 1.0, 1.3}) {
+                double u, v, x, y;
+                see(c + (ex * std::cos(a) + ey * std::sin(a)) * (t.radius * f), u, v);
+                back(k, u, v, x, y);
+                worst = std::max(worst, std::fabs(std::sqrt(x * x + y * y) - t.radius * f));
+            }
+        }
+        expect("cut: circle points at their distance from its centre (m)", worst, 0, 1e-6);
+        {
+            double u, v, x, y;
+            see(t.centre, u, v);
+            expect("cut: circle centre in front, W > 0", back(k, u, v, x, y) > 0, 1, 1);
+            // looking up, above the desk: that pixel's ray meets the desk's plane only behind the eye
+            ZoneCut kd;
+            zone_cut(r, e, kd);
+            see(eye_at + V3{0.1, 0.4, -1.0}, u, v);
+            expect("cut: a pixel above the desk: W < 0 (never opens)", back(kd, u, v, x, y) < 0, 1, 1);
+            see(r.corner[0], u, v);
+            expect("cut: a pixel on the desk: W > 0", back(kd, u, v, x, y) > 0, 1, 1);
+        }
+        // a zone seen exactly edge on can't be cut: it stays closed
+        Zone edge = t;
+        edge.centre = eye_at + V3{0, 0, -0.5};
+        const V3 fwd{e.rot[2][0], e.rot[2][1], e.rot[2][2]};  // the eye's z axis, in the room
+        edge.facing = unit(cross(fwd, {1, 0, 0}));
+        edge.centre = eye_at - fwd * 0.5;
+        expect("cut: edge on, refused", zone_cut(edge, e, k), 0, 0);
+    }
     std::printf("%s\n", fails ? "FAILED" : "all passed");
     return fails != 0;
 }

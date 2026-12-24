@@ -30,9 +30,30 @@ int main(int argc, char** argv) {
       snprintf(p, sizeof p, "%s/legend_%dx%d.rgba", out, g.width(), g.height()); save(p, g.data(), g.width() * g.height() * 4ul);
       Canvas n(Bits::kBannerW, Bits::kBannerH); Bits::banner(n, "Touch the next corner with the violet ball, pull the trigger", "A corner in the wrong place? Press B to take it back.");
       snprintf(p, sizeof p, "%s/banner_%dx%d.rgba", out, n.width(), n.height()); save(p, n.data(), n.width() * n.height() * 4ul); }
+    for (int i = 1; i <= 6; ++i) {  // the room chip's states
+        PanelStatus r = ps; r.room = i; const Canvas& c4 = panel.draw(s, st, {false, false}, r, pc, false);
+        snprintf(p, sizeof p, "%s/panel-room%d_%dx%d.rgba", out, i, c4.width(), c4.height()); save(p, c4.data(), (size_t)c4.width() * c4.height() * 4); }
+    { PanelStatus r = ps; r.room = 3; r.unlearned = true; const Canvas& c5 = panel.draw(s, st, {false, false}, r, pc, false);
+      snprintf(p, sizeof p, "%s/panel-unlearned_%dx%d.rgba", out, c5.width(), c5.height()); save(p, c5.data(), (size_t)c5.width() * c5.height() * 4); }
+    { const Rgba violet{156, 123, 255, 255}, green{89, 191, 64, 255}, amber{229, 179, 59, 255};
+      Canvas k(Bits::kCardW, Bits::kCardH);
+      peek::RoomSides sd;
+      sd.state[1] = sd.state[2] = sd.state[3] = peek::RoomSides::Learned;
+      auto put = [&](const char* n) { snprintf(p, sizeof p, "%s/card-%s_%dx%d.rgba", out, n, k.width(), k.height()); save(p, k.data(), k.width() * k.height() * 4ul); };
+      Bits::card(k, "Look around", "Turn your head slowly", "until every part is green.", "Hold B to skip", violet, 0, &sd, 0.45f); put("learn");
+      sd.state[3] = sd.state[1] = peek::RoomSides::ToSee;
+      Bits::card(k, "Turn to the left", "This part is learned already.", "Zonepeek needs to see the rest.", "Hold B to skip", amber, 0, &sd, 0); put("still");
+      for (auto& x : sd.state) x = peek::RoomSides::Learned;
+      Bits::card(k, "Room learned", "Now draw your zones.", "", "", green, 2, &sd, 0); put("done");
+      Bits::card(k, "Close Handpeek", "It is using the cameras.", "Zonepeek needs them to see your room.", "", amber, -1); put("handpeek");
+      sd.state[0] = peek::RoomSides::Bare, sd.state[4] = peek::RoomSides::ToSee;
+      Bits::card(k, "Hard to see here", "Too dark, or a bare wall.", "Keep looking a few seconds.", "Hold B to skip", amber, 0, &sd, 1); put("dark"); }
     Outline o;
     o.draw({a.corner, a.corner + 4}, 0, true, false, "Zone 1 · Hand inside", {0, 1.2, 0}, 9);
     snprintf(p, sizeof p, "%s/outline_%dx%d.rgba", out, o.pic.width(), o.pic.height()); save(p, o.pic.data(), (size_t)o.pic.width() * o.pic.height() * 4);
+    Outline ci;
+    ci.draw({{0, 1.0, -0.5}}, 0.2, true, false, "Zone 2 - Always open", {0, 1.2, 0});
+    snprintf(p, sizeof p, "%s/circle_%dx%d.rgba", out, ci.pic.width(), ci.pic.height()); save(p, ci.pic.data(), (size_t)ci.pic.width() * ci.pic.height() * 4);
     Outline d;
     d.draw({a.corner[0], a.corner[1], {0.1, 0.75, -0.4}}, 0, false, true, "", {0, 1.2, 0});
     snprintf(p, sizeof p, "%s/draft_%dx%d.rgba", out, d.pic.width(), d.pic.height()); save(p, d.pic.data(), (size_t)d.pic.width() * d.pic.height() * 4);

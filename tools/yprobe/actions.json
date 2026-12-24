@@ -1,0 +1,6 @@
+{
+  "actions": [ { "name": "/actions/probe/in/y", "type": "boolean" } ],
+  "action_sets": [ { "name": "/actions/probe", "usage": "single" } ],
+  "default_bindings": [ { "controller_type": "frame_controller", "binding_url": "bindings_frame_controller.json" } ],
+  "localization": [ { "language_tag": "en_US", "/actions/probe": "Probe", "/actions/probe/in/y": "Y" } ]
+}

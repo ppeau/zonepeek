@@ -2,18 +2,13 @@
 //
 // Coordinates: SteamVR's raw tracking space (TrackingUniverseRawAndUncalibrated, metres, y up): the Frame's own map
 // of the room. Measured on the Frame: a recenter leaves it in place (4 mm, the hand's precision) while the standing
-// space jumps (12 cm), so zones never use the standing space. Each zone also keeps the id of the room map it was drawn
-// in (SteamVR's universe id): in another map its coordinates mean nothing, so it is not shown or cut until redrawn.
-//
-// When it may have moved:
-//  - the play area changed (room setup redone, Quick Calibrate): the saved fingerprint of the play area no longer
-//    matches, and the zones stay closed until you realign them (room_moved);
-//  - anything else (the Frame lost its map): you see it, and press Realign yourself.
-// Realign: you click again, on the real objects, the 2 reference points chosen once after the first zone; every zone
-// is turned around the vertical and moved by the same amount (realign_from).
+// space jumps (12 cm), so zones never use the standing space. A SteamVR restart moves the raw space too, and SteamVR's
+// own room id (universe id) changes even when nothing moved: zones are saved in the space of the room's fingerprint
+// (Zone::room), and app/room_keeper.h finds with the cameras where that is now.
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -43,13 +38,14 @@ struct Zone {
     int id = 0;
     std::string name;  // "Zone 1" unless renamed
     Shape shape = Shape::Rect;
-    Opens opens = Opens::HandInside;
+    Opens opens = Opens::Always;
     bool on = true;
     V3 corner[4];
     V3 centre, facing{0, 1, 0};
     double radius = 0;
-    unsigned long long universe = 0;  // the room map it was drawn in (0: an old file, drawn in standing space)
-    bool here = true;                 // not saved: drawn in the room map in use now
+    unsigned long long room = 0;      // the fingerprint its coordinates belong to (0: a file from before them)
+    unsigned long long universe = 0;  // SteamVR's room id when it was drawn (only used while room is 0)
+    bool here = true;                 // not saved: its room is found, so it can be shown and cut
 
     // Size for the panel, in cm: width x height (rectangle: the mean of opposite sides), or the diameter.
     void size_cm(double& w, double& h) const {
@@ -121,15 +117,125 @@ inline void move_zone(Zone& z, const Move& m) {
     z.centre = m.apply(z.centre), z.facing = m.turn(z.facing);
 }
 
+// ---- A zone as the compositor cuts it (engine tools/holes/gen_holes_spv.py): for one eye, the homography from the
+// eye picture's uv (0..1, v down) to the zone's own flat coordinates in metres from its centre, where a rectangle is
+// |x| <= hw, |y| <= hh and a circle x^2 + y^2 <= r^2. W (the third row) is > 0 in front of the eye.
+struct EyeView {
+    double rot[3][3];  // eye from room (raw tracking space): q = rot * p + pos
+    double pos[3];
+    double l, r, t, b;  // tangents of the picture's edges (the Frame's raw projection with t and b flipped)
+};
+struct ZoneCut {
+    double h[3][3];      // uv -> zone
+    double hw = 0, hh = 0;  // rectangle: half width, half height; circle: radius, -1
+};
+
+// Solves a 3x3 or 8x8 system in place (Gaussian elimination with pivoting). false if singular.
+template <int N>
+inline bool solve(double a[N][N + 1], double x[N]) {
+    for (int c = 0; c < N; ++c) {
+        int p = c;
+        for (int r = c + 1; r < N; ++r)
+            if (std::fabs(a[r][c]) > std::fabs(a[p][c])) p = r;
+        if (std::fabs(a[p][c]) < 1e-12) return false;
+        for (int k = 0; k <= N; ++k) std::swap(a[c][k], a[p][k]);
+        for (int r = 0; r < N; ++r) {
+            if (r == c) continue;
+            const double f = a[r][c] / a[c][c];
+            for (int k = c; k <= N; ++k) a[r][k] -= f * a[c][k];
+        }
+    }
+    for (int c = 0; c < N; ++c) x[c] = a[c][N] / a[c][c];
+    return true;
+}
+inline bool invert3(const double m[3][3], double out[3][3]) {
+    const double det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
+                       m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    if (std::fabs(det) < 1e-15) return false;
+    const double k = 1 / det;
+    out[0][0] = (m[1][1] * m[2][2] - m[1][2] * m[2][1]) * k, out[0][1] = (m[0][2] * m[2][1] - m[0][1] * m[2][2]) * k;
+    out[0][2] = (m[0][1] * m[1][2] - m[0][2] * m[1][1]) * k, out[1][0] = (m[1][2] * m[2][0] - m[1][0] * m[2][2]) * k;
+    out[1][1] = (m[0][0] * m[2][2] - m[0][2] * m[2][0]) * k, out[1][2] = (m[0][2] * m[1][0] - m[0][0] * m[1][2]) * k;
+    out[2][0] = (m[1][0] * m[2][1] - m[1][1] * m[2][0]) * k, out[2][1] = (m[0][1] * m[2][0] - m[0][0] * m[2][1]) * k;
+    out[2][2] = (m[0][0] * m[1][1] - m[0][1] * m[1][0]) * k;
+    return true;
+}
+inline void mul3(const double a[3][3], const double b[3][3], double out[3][3]) {
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) out[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j];
+}
+
+// The zone's flat frame: centre, 2 axes in its plane. A drawn rectangle is 4 points that may be a little off a
+// plane and off square: its plane goes through their middle, across its diagonals.
+inline void zone_frame(const Zone& z, V3& c, V3& ex, V3& ey) {
+    if (z.shape == Shape::Circle) {
+        c = z.centre;
+        const V3 n = unit(z.facing);
+        const V3 any = std::fabs(n.y) < 0.9 ? V3{0, 1, 0} : V3{1, 0, 0};
+        ex = unit(cross(any, n)), ey = cross(n, ex);
+        return;
+    }
+    c = (z.corner[0] + z.corner[1] + z.corner[2] + z.corner[3]) * 0.25;
+    V3 n = unit(cross(z.corner[2] - z.corner[0], z.corner[3] - z.corner[1]));
+    if (dot(n, z.facing) < 0) n = n * -1;
+    const V3 along = (z.corner[1] - z.corner[0]) + (z.corner[2] - z.corner[3]);
+    ex = unit(along - n * dot(along, n)), ey = cross(n, ex);
+}
+
+// The cut of zone z for one eye. false if it can't be made (a degenerate zone or view): then the zone stays closed.
+inline bool zone_cut(const Zone& z, const EyeView& e, ZoneCut& out) {
+    V3 c, ex, ey;
+    zone_frame(z, c, ex, ey);
+    // plane (x, y, 1) -> eye q = rot*(c + x ex + y ey) + pos
+    auto turn = [&](V3 v) { return V3{e.rot[0][0] * v.x + e.rot[0][1] * v.y + e.rot[0][2] * v.z, e.rot[1][0] * v.x + e.rot[1][1] * v.y + e.rot[1][2] * v.z,
+                                      e.rot[2][0] * v.x + e.rot[2][1] * v.y + e.rot[2][2] * v.z}; };
+    const V3 qx = turn(ex), qy = turn(ey), qc = turn(c) + V3{e.pos[0], e.pos[1], e.pos[2]};
+    const double M[3][3] = {{qx.x, qy.x, qc.x}, {qx.y, qy.y, qc.y}, {qx.z, qy.z, qc.z}};
+    // eye q -> (u w, v w, w) with w = -q.z: u = (q.x/-q.z - l)/(r - l), v = (-q.y/-q.z - t)/(b - t)
+    const double K[3][3] = {{1 / (e.r - e.l), 0, e.l / (e.r - e.l)}, {0, -1 / (e.b - e.t), e.t / (e.b - e.t)}, {0, 0, -1}};
+    double fwd[3][3], inv[3][3];
+    mul3(K, M, fwd);
+    if (!invert3(fwd, inv)) return false;  // seen exactly edge on
+    if (z.shape == Shape::Circle) {
+        std::memcpy(out.h, inv, sizeof inv);
+        out.hw = z.radius, out.hh = -1;
+    } else {
+        // the 4 corners in the plane -> a rectangle of the mean sizes: a 2D homography G (g22 = 1)
+        double w, h;
+        z.size_cm(w, h);
+        out.hw = w / 200, out.hh = h / 200;
+        const double to[4][2] = {{-out.hw, -out.hh}, {out.hw, -out.hh}, {out.hw, out.hh}, {-out.hw, out.hh}};
+        double A[8][9];
+        for (int i = 0; i < 4; ++i) {
+            const V3 d = z.corner[i] - c;
+            const double x = dot(d, ex), y = dot(d, ey), X = to[i][0], Y = to[i][1];
+            const double r1[9] = {x, y, 1, 0, 0, 0, -X * x, -X * y, X}, r2[9] = {0, 0, 0, x, y, 1, -Y * x, -Y * y, Y};
+            std::memcpy(A[2 * i], r1, sizeof r1), std::memcpy(A[2 * i + 1], r2, sizeof r2);
+        }
+        double g[8];
+        if (!solve<8>(A, g)) return false;
+        const double G[3][3] = {{g[0], g[1], g[2]}, {g[3], g[4], g[5]}, {g[6], g[7], 1}};
+        mul3(G, inv, out.h);
+    }
+    // scaled for float precision (a positive scale keeps W's sign)
+    double n = 0;
+    for (auto& row : out.h)
+        for (double v : row) n = std::max(n, std::fabs(v));
+    if (n <= 0) return false;
+    for (auto& row : out.h)
+        for (double& v : row) v /= n;
+    return true;
+}
+
 // Everything zonepeek saves: the zones, the 2 reference points, the play area they were drawn with.
 struct Store {
     std::vector<Zone> zones;
     bool have_refs = false;
     V3 ref[2];
     RoomPrint room;
-    // The compositor layer gets the zones each frame in push constants: 256 bytes on the Frame (Adreno 750), 16 per
-    // zone and eye plus 32 of settings: 7 zones.
-    static constexpr int kMaxZones = 7;
+    // The compositor layer gets the zones each frame in push constants: 256 bytes on the Frame (Adreno 750), the
+    // most its GPU takes, shared with Handpeek's hands: 4 zones.
+    static constexpr int kMaxZones = 4;
 
     int next_id() const {
         int n = 0;
@@ -171,6 +277,7 @@ struct Store {
             s += " " + z.name + "\n";
             std::snprintf(b, sizeof b, "map %d %llu\n", z.id, z.universe);
             s += b;
+            if (z.room) std::snprintf(b, sizeof b, "print %d %llu\n", z.id, z.room), s += b;
         }
         return s;
     }
@@ -193,6 +300,9 @@ struct Store {
             } else if (unsigned long long u = 0; std::sscanf(line.c_str(), "map %d %llu", &n, &u) == 2) {
                 for (Zone& z : zones)
                     if (z.id == n) z.universe = u;
+            } else if (std::sscanf(line.c_str(), "print %d %llu", &n, &u) == 2) {
+                for (Zone& z : zones)
+                    if (z.id == n) z.room = u;
             } else if (refs < 2 && std::sscanf(line.c_str(), "ref %lf %lf %lf", &v[0], &v[1], &v[2]) == 3) {
                 ref[refs++] = {v[0], v[1], v[2]};
             } else if (line.rfind("zone ", 0) == 0 && static_cast<int>(zones.size()) < kMaxZones) {

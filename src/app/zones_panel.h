@@ -17,7 +17,7 @@ using peek::Rgba;
 using peek::UiFonts;
 namespace paint = peek::paint;
 
-enum class Action { None, Toggle, Edit, Cancel, Redraw, Delete, Realign, ZoneOn, ZoneAlways, ZoneHand, FeatherDown, FeatherUp, OpacityDown, OpacityUp,
+enum class Action { None, LearnRoom, Toggle, Edit, Cancel, Redraw, Delete, Realign, ZoneOn, ZoneAlways, ZoneHand, FeatherDown, FeatherUp, OpacityDown, OpacityUp,
                     ShowDown, ShowUp, HoldDown, HoldUp, Autostart, Ghost, PcStart, PcRestart, PcPair, PcSetup };
 
 struct PanelStatus {
@@ -26,7 +26,13 @@ struct PanelStatus {
     bool editing = false; // the zone editor is open
     bool drawn = false;   // ...and the menu was closed once since (the user has been drawing)
     int delete_armed = -1;  // this zone's Delete was pressed once: the next press deletes it
-    bool moved = false;   // the play area moved since the zones were saved: zones paused until realigned
+    bool moved = false;   // some zones can't be placed in the room as it is found now: to draw again
+    int room = 0;         // finding the room (RoomKeeper::State): 0 nothing learned yet, 1 checking, 2 look around, 3 found,
+                          // 4 not found, 5 Handpeek 1 has the cameras, 6 no pictures from the cameras
+    bool learning = false;  // found, but more of the room is still being learned
+    bool unlearned = false; // there are zones, but too little of the room is learned to find it again
+    int hands = 0;        // "Hand inside" (HandInside::Chip): 0 no such zone open-able, 1 hands, 2 controllers,
+                          // 3 Handpeek 1 has the cameras, 4 waiting for the hand tracker
 };
 
 // SteamVR on the PC through vrboot (vrboot_link.h).
@@ -97,7 +103,17 @@ public:
         const Rgba red{255, 107, 107, 255}, amber{229, 179, 59, 255}, green{89, 191, 64, 255};
         const float cy = 120;
         float x = chip(m, cy, "PC link", ps.link == 0 ? green : ps.link == 1 ? amber : red, ps.link == 2 ? red : kText);
-        x = chip(x, cy, ps.camera ? "Camera" : "Camera off", ps.camera ? green : red, ps.camera ? kText : red);
+        if (!ps.camera || ps.hands == 0)
+            x = chip(x, cy, ps.camera ? "Camera" : "Camera off", ps.camera ? green : red, ps.camera ? kText : red);
+        else  // a "Hand inside" zone can open: what can open it
+            x = chip(x, cy, ps.hands == 1 ? "Hands" : ps.hands == 2 ? "Controllers" : ps.hands == 3 ? "Hands: update Handpeek" : "Hands: starting",
+                     ps.hands == 1 ? green : ps.hands == 2 ? kAccent : ps.hands == 3 ? amber : kMuted, kText);
+        if (ps.room) {
+            static const char* const kRoom[] = {"", "Room: checking", "Room: look around", "Room", "Room: not found", "Room: close Handpeek", "Room: no camera"};
+            const bool more = ps.room == 3 && ps.learning;
+            x = chip(x, cy, more ? "Room: look around" : kRoom[ps.room],
+                     more || ps.room == 2 || ps.room == 5 ? amber : ps.room == 1 ? kAccent : ps.room == 3 ? green : red, kText);
+        }
         chip(x, cy, n == 1 ? "1 zone" : std::to_string(n) + " zones", n ? kAccent : kMuted, kText);
         {  // "for Steam Frame" over "by NonameVR", as handpeek
             const float tall = f.bold.cap_height(52), per = f.regular.cap_height(100) / 100;
@@ -122,8 +138,8 @@ public:
                 f.regular.draw(c_, tx, cardy + 60, "Step 1 of 2", 26, Rgba{240, 236, 255, 255});
                 f.bold.draw(c_, tx, cardy + 130, "Close this menu", 60, kWhite);
                 f.regular.draw(c_, tx, cardy + 190, "Press the Steam button on your controller.", 31, kMuted);
-                f.regular.draw(c_, tx, cardy + 232, "You will see your room, and a violet ball on your controller:", 31, kMuted);
-                f.regular.draw(c_, tx, cardy + 274, "it is where each corner goes.", 31, kMuted);
+                f.regular.draw(c_, tx, cardy + 232, "You will see your room. If it is new, a big card guides you first.", 31, kMuted);
+                f.regular.draw(c_, tx, cardy + 274, "Then the violet ball on your controller is where each corner goes.", 31, kMuted);
                 // the Steam button
                 const float sx = kW - m - 190, sy = cardy + 110;
                 paint::circle(c_, sx, sy, 70, kButton);
@@ -152,11 +168,29 @@ public:
                 ly += 44;
             }
             return c_;
+        } else if (n && !(ps.room == 5 && ps.learning) && (ps.room == 1 || ps.room == 2 || ps.room >= 4)) {  // the zones wait for the room to be found
+            zone_icon(m + 62, cardy + cardh / 2, 0, 1.0f, ps.room == 1 ? kAccent : amber);
+            const char* t = ps.room == 1 ? "Finding your room" : ps.room == 2 ? "Look around your zones" : ps.room == 4 ? "Room not found"
+                            : ps.room == 5 ? "Close Handpeek for a moment" : "No pictures from the cameras";
+            const char* u = ps.room <= 2 ? "Your zones come back as soon as it is recognised."
+                            : ps.room == 4 ? "Look at them from where you drew them, or draw them again." : ps.room == 5
+                            ? "It uses the cameras Zonepeek needs to find your room." : "Restart SteamVR if this stays.";
+            f.bold.draw(c_, m + 120, cardy + 52, t, 32, ps.room == 1 ? kWhite : amber);
+            f.regular.draw(c_, m + 120, cardy + 92, u, 24, kMuted);
+            pill(bx, by, bw, 76, "Edit zones", kAccent, Action::Edit);
         } else if (ps.moved) {
             zone_icon(m + 62, cardy + cardh / 2, 0, 1.0f, amber);
             f.bold.draw(c_, m + 120, cardy + 52, "Some zones need redrawing", 32, amber);
-            f.regular.draw(c_, m + 120, cardy + 92, "They were drawn in another room map. Press Redraw on each.", 24, kMuted);
+            f.regular.draw(c_, m + 120, cardy + 92, "They were drawn in another room. Press Redraw on each.", 24, kMuted);
             pill(bx, by, bw, 76, "Edit zones", kAccent, Action::Edit);
+        } else if (n && ps.unlearned) {
+            paint::rrect(c_, m - 4, cardy - 4, kW - 2 * m + 8, cardh + 8, 24, amber);
+            paint::rrect(c_, m, cardy, kW - 2 * m, cardh, 20, kCard);
+            zone_icon(m + 62, cardy + cardh / 2, 0, 1.0f, amber);
+            f.bold.draw(c_, m + 120, cardy + 52, "Your room is not learned yet", 32, amber);
+            f.regular.draw(c_, m + 120, cardy + 92, "Your zones will be lost when SteamVR restarts.", 24, kMuted);
+            pill(bx - 114, by, 222, 76, "Learn room", kAccent, Action::LearnRoom);
+            pill(bx + 122, by, 178, 76, "Edit zones", kButton, Action::Edit);
         } else {
             zone_icon(m + 62, cardy + cardh / 2, 0, 1.0f, kAccent);
             f.bold.draw(c_, m + 120, cardy + cardh / 2 + f.bold.cap_height(38) / 2, s.enabled ? "Zones on" : "Zones off", 38, kWhite);
@@ -188,7 +222,7 @@ public:
             char sz[64];
             if (z.shape == Shape::Circle) std::snprintf(sz, sizeof sz, "Circle · %.0f cm", w);
             else std::snprintf(sz, sizeof sz, "Rectangle · %.0f × %.0f cm", w, h);
-            const char* state = !z.here ? " · redraw it here" : !z.on ? " · off" : "";
+            const char* state = !z.here ? (ps.moved ? " · redraw it here" : " · waiting for the room") : !z.on ? " · off" : "";
             f.regular.draw(c_, m + 150, ry + 82, std::string(sz) + state, 23, !z.here ? amber : kMuted);
             seg2(m + 540, ry + (rh - 64) / 2, 380, 64, z.opens == Opens::Always ? 0 : 1, i);
             row_button(m + 950, ry + (rh - 64) / 2, 190, 64, "Redraw", kButton, kWhite, Action::Redraw, i);

@@ -1,6 +1,7 @@
 // The zone editor's pictures: each zone as a glowing violet outline (the colour of handpeek's glowing hands) on a
 // flat overlay placed on the zone in the room, and the toolbar that floats in front of you while you edit.
 #pragma once
+#include "room/room_finder.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -16,7 +17,8 @@ using peek::Rgba;
 using peek::UiFonts;
 namespace paint = peek::paint;
 
-// handpeek's glowing hands: violet, the edge mixed 85 % to white, the inside 10 %.
+// handpeek's glowing hands: violet, the edge mixed 85 % to white. Only the outline is drawn, at full strength: a bright
+// line with a solid violet rim, no haze inside or around it, so you see clearly through the hole.
 constexpr Rgba kGhost{156, 123, 255, 255}, kGhostEdge{240, 236, 255, 255};
 
 // Where an outline's overlay goes: its centre and axes in the room (x right, y up on the picture, n towards you), and
@@ -53,7 +55,7 @@ inline Frame frame_for(const std::vector<V3>& pts, V3 toward) {
 class Outline {
 public:
     static constexpr int kPx = 768;         // the picture's size, pixels
-    static constexpr double kMargin = 0.05;  // room for the glow, metres
+    static constexpr double kMargin = 0.05;  // room around the shape, metres
     static constexpr double kLabel = 0.05;   // room for the label above, metres
     Canvas pic{4, 4};
     Frame f;
@@ -107,33 +109,29 @@ public:
                 segs.push_back(s);
             }
         }
-        const float core = static_cast<float>(0.004 * ppm), glow = static_cast<float>(0.018 * ppm), dash = static_cast<float>(0.02 * ppm);
-        const bool filled = closed && (circle || X.size() >= 3);
+        // bright line about 4 mm wide, then a solid violet rim about 1.5 mm each side, nothing beyond
+        const float core = static_cast<float>(0.002 * ppm), rim = static_cast<float>(0.0015 * ppm), dash = static_cast<float>(0.02 * ppm);
         uint8_t* p = pic.pixels();
         for (int y = 0; y < H; ++y)
             for (int x = 0; x < W; ++x) {
                 const float qx = x + 0.5f, qy = y + 0.5f;
-                float d = 1e9f, dg = 1e9f;  // to the line drawn, and to the whole line (the glow is not dashed)
-                bool inside = false;
+                float d = 1e9f;  // to the line drawn (gaps of a dashed side left out)
                 if (circle) {
                     const float r = std::hypot(qx - cu, qy - cv);
-                    d = dg = std::fabs(r - cr), inside = r < cr;
+                    d = std::fabs(r - cr);
                 } else {
                     for (const Seg& s : segs) {
                         const float ex = s.bx - s.ax, ey = s.by - s.ay, l2 = ex * ex + ey * ey;
                         float t = l2 > 0 ? ((qx - s.ax) * ex + (qy - s.ay) * ey) / l2 : 0;
                         t = std::clamp(t, 0.0f, 1.0f);
                         const float dd = std::hypot(qx - (s.ax + t * ex), qy - (s.ay + t * ey));
-                        dg = std::min(dg, s.dash ? dd + glow : dd);  // a dashed side glows less
                         if (s.dash && std::fmod(t * std::sqrt(l2), 2 * dash) > dash) continue;
                         d = std::min(d, dd);
                     }
-                    if (filled) inside = in_poly(qx, qy, X, Y, ppm, f);
                 }
                 const float a_core = std::clamp(core + 0.5f - d, 0.0f, 1.0f);
-                const float a_glow = dg < core ? 1.0f : 0.55f * std::exp(-(dg - core) / glow);
-                float a = std::max(a_core, a_glow);
-                if (inside) a = std::max(a, 0.10f);
+                const float a_rim = std::clamp(core + rim + 0.5f - d, 0.0f, 1.0f);
+                const float a = std::max(a_core, a_rim);
                 if (a < 0.004f) continue;
                 const float k = a_core;  // edge colour on the line, violet around it
                 uint8_t* o = p + (static_cast<size_t>(y) * W + x) * 4;
@@ -147,11 +145,11 @@ public:
             for (size_t i = 0; i < X.size(); ++i) {
                 float u, v;
                 to_px(X[i], Y[i], u, v);
-                const float r = static_cast<float>((static_cast<int>(i) == selected_corner ? 0.012 : 0.008) * ppm);
+                const float r = static_cast<float>((static_cast<int>(i) == selected_corner ? 0.007 : 0.004) * ppm);
                 dot_at(u, v, r);
             }
         else
-            dot_at(cu, cv, static_cast<float>(0.008 * ppm));
+            dot_at(cu, cv, static_cast<float>(0.004 * ppm));
         if (!label.empty()) {  // above the shape, in a dark pill
             const UiFonts& fn = UiFonts::get();
             const float size = static_cast<float>(0.022 * ppm);
@@ -166,18 +164,8 @@ public:
     }
 
 private:
-    static bool in_poly(float qx, float qy, const std::vector<double>& X, const std::vector<double>& Y, double ppm, const Frame& f) {
-        bool in = false;
-        const size_t n = X.size();
-        for (size_t i = 0, j = n - 1; i < n; j = i++) {
-            const float xi = static_cast<float>((X[i] + f.w / 2) * ppm), yi = static_cast<float>((f.h / 2 - Y[i]) * ppm);
-            const float xj = static_cast<float>((X[j] + f.w / 2) * ppm), yj = static_cast<float>((f.h / 2 - Y[j]) * ppm);
-            if ((yi > qy) != (yj > qy) && qx < (xj - xi) * (qy - yi) / (yj - yi) + xi) in = !in;
-        }
-        return in;
-    }
     void dot_at(float u, float v, float r) {
-        paint::circle(pic, u, v, r + 2, kGhost);
+        paint::circle(pic, u, v, r + 1, kGhost);
         paint::circle(pic, u, v, r, kGhostEdge);
     }
 };
@@ -190,6 +178,7 @@ struct Bits {
     static constexpr int kLabelW = 760, kLabelH = 76;   // the label: 0.16 m wide
     static constexpr int kLegendW = 620, kLegendH = 236; // the legend: 0.15 m wide
     static constexpr int kBannerW = 1500, kBannerH = 170;  // the banner: 0.95 m wide, 1.2 m ahead
+    static constexpr int kCardW = 1500, kCardH = 630;    // the room step, in the middle of the view: 1.1 m wide
 
     // progress: the red ring of "hold B to delete" (0: none).
     static void ball(Canvas& c, float progress) {
@@ -237,6 +226,73 @@ struct Bits {
             f.bold.draw(c, 30, y + 21 + f.bold.cap_height(26) / 2, rows[i].first, 26, kGhostEdge);
             f.regular.draw(c, 16 + kw + 14, y + 21 + f.regular.cap_height(27) / 2, rows[i].second, 27, Rgba{255, 255, 255, 255});
         }
+    }
+    // The room step: a big card with the parts of the room learned (sides, look: where the head looks, -1..1), or
+    // without `sides` a tick (progress 2), an empty ring (0) or "!" (-1).
+    static void card(Canvas& c, const std::string& title, const std::string& l1, const std::string& l2, const std::string& foot,
+                     Rgba edge, float progress, const peek::RoomSides* sides = nullptr, float look = 0) {
+        c.fill(0, 0, kCardW, kCardH, Rgba{0, 0, 0, 0});
+        const UiFonts& f = UiFonts::get();
+        paint::rrect(c, 0, 0, kCardW, kCardH, 60, edge);
+        paint::rrect(c, 10, 10, kCardW - 20, kCardH - 20, 50, Rgba{20, 22, 28, 255});
+        const float cx = 310, cy = kCardH / 2.0f, r = 180, half = 23;
+        const Rgba white{255, 255, 255, 255}, muted{170, 176, 184, 255};
+        if (sides) {
+            const float ay = 410, ar = 188, ah = 31, pi = 3.14159265f, step = pi / peek::RoomSides::kSides;
+            for (int y = int(ay - ar - ah) - 2; y <= int(ay) + 1; ++y)
+                for (int x = int(cx - ar - ah) - 2; x <= int(cx + ar + ah) + 2; ++x) {
+                    const float dx = x + 0.5f - cx, dy = ay - (y + 0.5f), q = std::hypot(dx, dy);
+                    if (dy < 0) continue;
+                    const float turn = pi - std::atan2(dy, dx);  // 0 the left end .. pi the right end
+                    const int i = std::clamp(static_cast<int>(turn / step), 0, peek::RoomSides::kSides - 1);
+                    const float gap = q * std::min(turn - i * step, (i + 1) * step - turn);  // pixels from the part's end
+                    const float cover = std::clamp(ah + 0.5f - std::fabs(q - ar), 0.0f, 1.0f) * std::clamp(gap - 5, 0.0f, 1.0f);
+                    if (cover <= 0) continue;
+                    const auto s = sides->state[i];
+                    paint::blend(c, x, y, s == peek::RoomSides::Learned ? Rgba{89, 191, 64, 255}
+                                          : s == peek::RoomSides::Bare  ? Rgba{128, 134, 146, 255} : Rgba{52, 56, 66, 255}, cover);
+                }
+            if (progress < 1 && !sides->done()) {  // the arrow: where you look
+                const float a = pi * (1 - (std::clamp(look, -1.0f, 1.0f) + 1) / 2), ux = std::cos(a), uy = -std::sin(a);
+                for (int k = 0; k <= 24; ++k) {
+                    const float q = ar + ah + 12 + k, w = k * 0.75f;
+                    paint::capsule(c, cx + ux * q - uy * w, ay + uy * q + ux * w, cx + ux * q + uy * w, ay + uy * q - ux * w, 1.5f, white);
+                }
+            }
+            const std::string t = std::to_string(static_cast<int>(std::lround(sides->progress() * 100))) + "%";
+            f.bold.draw(c, cx - f.bold.width(t, 92) / 2, ay - 8, t, 92, white);
+        } else if (progress >= 0) {
+            for (int y = int(cy - r - half) - 2; y <= int(cy + r + half) + 2; ++y)
+                for (int x = int(cx - r - half) - 2; x <= int(cx + r + half) + 2; ++x) {
+                    const float dx = x + 0.5f - cx, dy = y + 0.5f - cy;
+                    const float cover = std::clamp(half + 0.5f - std::fabs(std::hypot(dx, dy) - r), 0.0f, 1.0f);
+                    if (cover <= 0) continue;
+                    float turn = std::atan2(dx, -dy) / 6.2831853f;  // from the top, clockwise
+                    if (turn < 0) turn += 1;
+                    paint::blend(c, x, y, turn < progress ? edge : Rgba{52, 56, 66, 255}, cover);
+                }
+        } else {  // attention: "!"
+            paint::circle(c, cx, cy, 150, edge);
+            paint::capsule(c, cx, cy - 78, cx, cy + 22, 16, Rgba{20, 22, 28, 255});
+            paint::circle(c, cx, cy + 74, 19, Rgba{20, 22, 28, 255});
+        }
+        if (sides) {
+        } else if (progress > 1) {
+            paint::capsule(c, cx - 75, cy + 5, cx - 18, cy + 62, 16, edge);
+            paint::capsule(c, cx - 18, cy + 62, cx + 82, cy - 55, 16, edge);
+        } else if (progress >= 0) {
+            const std::string t = "?";
+            f.bold.draw(c, cx - f.bold.width(t, 104) / 2, cy + f.bold.cap_height(104) / 2, t, 104, white);
+        }
+        const float tx = 580, room = kCardW - tx - 50;
+        auto line = [&](const peek::UiFont& font, const std::string& t, float y, float size, Rgba col) {
+            while (size > 20 && font.width(t, size) > room) size -= 1;
+            font.draw(c, tx, y, t, size, col);
+        };
+        line(f.bold, title, 240, 112, white);
+        line(f.regular, l1, 330, 47, Rgba{225, 228, 234, 255});
+        line(f.regular, l2, 395, 47, muted);
+        line(f.regular, foot, 545, 40, muted);
     }
     static void banner(Canvas& c, const std::string& title, const std::string& sub) {
         c.fill(0, 0, kBannerW, kBannerH, Rgba{0, 0, 0, 0});

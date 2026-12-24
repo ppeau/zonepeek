@@ -1,0 +1,20 @@
+{
+  "action_manifest_version": 0,
+  "controller_type": "frame_controller",
+  "name": "probe",
+  "bindings": {
+    "/actions/probe": {
+      "sources": [
+        {
+          "path": "/user/hand/right/input/y",
+          "mode": "button",
+          "inputs": {
+            "click": {
+              "output": "/actions/probe/in/y"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

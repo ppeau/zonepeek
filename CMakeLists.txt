@@ -16,7 +16,7 @@ add_subdirectory(engine)
 
 add_executable(zonepeek-holes src/app/zones_main.cpp)
 target_include_directories(zonepeek-holes PRIVATE src)
-target_link_libraries(zonepeek-holes PRIVATE peek_engine)
+target_link_libraries(zonepeek-holes PRIVATE peek_engine peek_room)
 # libopenvr_api.so is found in ../lib; libstdc++ is static so the binary does not depend on the toolchain's.
 set_target_properties(zonepeek-holes PROPERTIES INSTALL_RPATH "$ORIGIN/../lib" BUILD_RPATH "$ORIGIN")
 target_link_options(zonepeek-holes PRIVATE -static-libstdc++ -static-libgcc)
