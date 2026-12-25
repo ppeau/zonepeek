@@ -351,14 +351,6 @@ bool stream_live(int64_t now) {
     return false;
 }
 
-vr::VRNotificationId notify(vr::VROverlayHandle_t owner, const char* text) {
-    if (owner == vr::k_ulOverlayHandleInvalid || !vr::VRNotifications()) return 0;
-    vr::VRNotificationId id = 0;
-    const auto r = vr::VRNotifications()->CreateNotification(owner, 0, vr::EVRNotificationType_Transient, text,
-                                                              vr::EVRNotificationStyle_Application, nullptr, &id);
-    return r == vr::VRNotificationError_OK ? id : 0;
-}
-
 // ---- small maths with OpenVR's matrices ----
 V3 pos_of(const vr::HmdMatrix34_t& m) { return {m.m[0][3], m.m[1][3], m.m[2][3]}; }
 V3 fwd_of(const vr::HmdMatrix34_t& m) { return {-m.m[0][2], -m.m[1][2], -m.m[2][2]}; }
@@ -892,7 +884,7 @@ int main(int argc, char** argv) {
             bar.want(static_cast<int>(dot));
             if (st.link == 2) {
                 if (!stream_warned_ns || now - stream_warned_ns > 300000000000LL) {
-                    stream_note = notify(panel_ov, "Zonepeek: the Steam Frame is not connected to SteamVR on the PC.");
+                    stream_note = bar.notify(panel_ov, "Zonepeek: the Steam Frame is not connected to SteamVR on the PC.");
                     stream_warned_ns = now;
                 }
             } else {
